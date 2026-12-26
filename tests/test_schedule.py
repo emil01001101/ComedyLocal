@@ -1,0 +1,157 @@
+import json
+
+import pytest
+
+from comedylocal.db import Database
+from comedylocal.schedule import Rotation, Schedule
+from conftest import make_config
+
+T0 = 1_800_000_000.0
+HOUR = 3600
+
+
+def add(db, series, count, duration=1200.0, first=1):
+    for number in range(first, first + count):
+        db.execute(
+            "INSERT INTO episodes(path, series, season, episode, title, sort_key, signature, duration,"
+            " media, status) VALUES(?,?,1,?,?,?,'x',?,'{}','ok')",
+            f"{series}/{number}.mkv", series, number, f"Title {number}", json.dumps([1, 0, number, [], ""]),
+            duration,
+        )
+
+
+def make(tmp_path, shows, db=None, **options):
+    db = db or Database(":memory:")
+    for series, count in shows.items():
+        add(db, series, count)
+    return Schedule(make_config(tmp_path, schedule=options), db, "c"), db
+
+
+def codes(items):
+    return " ".join(f"{i.episode.series}{i.episode.number}" for i in items)
+
+
+def test_blocks_of_four_with_rotation(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 10, "B": 5, "C": 2}, hours_ahead=10)
+    schedule.prepare(T0)
+    assert codes(schedule.between(T0, T0 + 10 * HOUR)) == (
+        "A1 A2 A3 A4 B1 B2 B3 B4 C1 C2 "      # C has 2 episodes: aired once per round
+        "A5 A6 A7 A8 B5 C1 C2 "               # B: only one left, then the next show
+        "A9 A10 B1 B2 B3 B4 C1 C2 "           # B starts over in the following round
+        "A1 A2 A3 A4 B5"
+    )
+
+
+def test_items_are_contiguous(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 3, "B": 9})
+    schedule.prepare(T0)
+    items = schedule.between(T0, T0 + 48 * HOUR)
+    assert items[0].start == T0 and items[-1].end >= T0 + 48 * HOUR
+    for previous, following in zip(items, items[1:]):
+        assert following.start == pytest.approx(previous.end, abs=1e-4)
+
+
+def test_position_survives_a_restart(tmp_path):
+    path = tmp_path / "data" / "s.db"
+    schedule, db = make(tmp_path, {"A": 9, "B": 9}, Database(path), hours_ahead=2)
+    schedule.prepare(T0)
+    before = schedule.between(T0, T0 + 2 * HOUR)
+    assert codes(before) == "A1 A2 A3 A4 B1 B2"
+    db.close()
+
+    reopened = Schedule(schedule.config, Database(path), "c")
+    reopened.prepare(T0 + HOUR)
+    assert codes(reopened.between(T0, T0 + 3 * HOUR)) == "A1 A2 A3 A4 B1 B2 B3 B4 A5"
+    # Even after being off for longer than the generated programme.
+    reopened.prepare(T0 + 100 * HOUR)
+    assert codes([reopened.at(T0 + 100 * HOUR)]) == "A6"
+
+
+def test_live_position(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 4, "B": 4})
+    schedule.prepare(T0)
+    moment = T0 + 5 * 1200 + 754.5
+    item = schedule.at(moment)
+    assert codes([item]) == "B2"
+    assert moment - item.start == pytest.approx(754.5, abs=0.01)
+    assert codes([schedule.at(T0 + 1200)]) == "A2"
+    assert codes(schedule.upcoming(moment, 2)) == "B3 B4"
+
+
+def test_new_files_only_enter_the_ungenerated_part(tmp_path):
+    schedule, db = make(tmp_path, {"A": 4, "C": 4}, hours_ahead=3)
+    schedule.prepare(T0)
+    announced = codes(schedule.between(T0, T0 + 3 * HOUR))
+    assert announced == "A1 A2 A3 A4 C1 C2 C3 C4 A1"
+    add(db, "B", 4)
+    schedule.refresh(T0)
+    assert codes(schedule.between(T0, T0 + 3 * HOUR)) == announced
+    schedule.refresh(T0 + 2 * HOUR)     # the round in progress (A, C) is completed first
+    schedule.refresh(T0 + 5 * HOUR)
+    assert codes(schedule.between(T0 + 3 * HOUR, T0 + 8 * HOUR - 1)) == (
+        "A2 A3 A4 C1 C2 C3 C4 A1 A2 A3 A4 B1 B2 B3 B4")
+
+
+def test_vanished_file_is_replaced_and_times_move(tmp_path):
+    schedule, db = make(tmp_path, {"A": 4, "B": 4}, hours_ahead=3)
+    schedule.prepare(T0)
+    db.execute("UPDATE episodes SET status='missing' WHERE path='A/3.mkv'")
+    schedule.refresh(T0 + 60)
+    items = schedule.between(T0, T0 + 2 * HOUR)
+    assert codes(items) == "A1 A2 A4 B1 B2 B3"
+    assert items[2].start == pytest.approx(T0 + 2400)
+
+
+def test_skip(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 4, "B": 4})
+    schedule.prepare(T0)
+    current = schedule.at(T0 + 100)
+    schedule.cut(current, T0 + 100, T0 + 100)
+    assert codes([schedule.at(T0 + 100)]) == "A2"
+    assert schedule.at(T0 + 100).start == pytest.approx(T0 + 100)
+    assert codes(schedule.between(T0, T0 + 3600)) == "A1 A2 A3 A4"
+
+
+def test_pause_shift_keeps_the_position(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 4})
+    schedule.prepare(T0)
+    frozen = T0 + 1500
+    schedule.shift(frozen, 7000)
+    item = schedule.at(frozen + 7000)
+    assert codes([item]) == "A2"
+    assert frozen + 7000 - item.start == pytest.approx(300)
+    assert schedule.between(T0, T0 + 1)[0].start == T0  # what was aired is history
+
+
+def test_changed_settings_finish_the_block_then_apply(tmp_path):
+    schedule, db = make(tmp_path, {"A": 9, "B": 9, "C": 9}, hours_ahead=6)
+    schedule.prepare(T0)
+    changed = Schedule(make_config(tmp_path, schedule={"block_size": 2, "hours_ahead": 3}), db, "c")
+    changed.prepare(T0 + 4 * 1200 + 5)  # B1 is on air
+    assert codes(changed.between(T0 + 4800, T0 + 4800 + 3 * HOUR)) == "B1 B2 C1 C2 A5 A6 B3 B4 C3"
+
+
+def test_orders_and_exclusions(tmp_path):
+    db = Database(":memory:")
+    for show in "ABCD":
+        add(db, show, 1)
+    config = make_config(tmp_path, schedule={"order": "manual", "manual_order": ["c", "A"], "hours_ahead": 1},
+                         library={"exclude": ["b"]})
+    schedule = Schedule(config, db, "c")
+    schedule.prepare(T0)
+    assert codes(schedule.between(T0, T0 + HOUR)) == "C1 A1 D1"
+
+    catalogue = {name: episodes for name, episodes in Schedule(make_config(tmp_path), db, "x")._episodes().items()}
+    rotation, state, aired = Rotation(catalogue, 4, "random"), {}, []
+    for _ in range(80):
+        episode, state = rotation.step(state)
+        aired.append(episode.series)
+    rounds = ["".join(aired[i:i + 4]) for i in range(0, 80, 4)]
+    assert all(sorted(r) == list("ABCD") for r in rounds) and len(set(rounds)) > 1
+    assert all(a != b for a, b in zip(aired, aired[1:]))
+
+
+def test_empty_library(tmp_path):
+    schedule, _ = make(tmp_path, {})
+    schedule.prepare(T0)
+    assert schedule.at(T0) is None

@@ -1,0 +1,98 @@
+# ComedyLocal configuration.
+# The first start creates config.toml from this example.
+# Relative paths are resolved from the folder that contains this file.
+
+[library]
+# Folder with your shows. Every direct subfolder is one show.
+# Windows: use single quotes, e.g. 'D:\Series'   Linux: "/media/series"
+media_dir = ""
+# Rescan the folder every N minutes (0 = only at startup and on demand).
+rescan_minutes = 30
+# Shows (folder names) that must never be aired.
+exclude = []
+# Air "Season 00" / specials too?
+include_specials = false
+
+[server]
+host = "0.0.0.0"
+port = 8383
+# Where the database and the subtitle cache are stored.
+data_dir = "data"
+
+[channel]
+# The id is used in URLs: /live/<id>.ts
+id = "comedylocal"
+name = "ComedyLocal"
+group = "Comedy"
+# "live"  = the schedule follows the clock even when nobody is watching.
+# "pause" = the schedule freezes when the last viewer leaves and resumes from there.
+mode = "live"
+# Seconds to wait after the last viewer leaves before FFmpeg is stopped.
+idle_timeout = 30
+
+[schedule]
+# Consecutive episodes of a show before moving on to the next show.
+block_size = 4
+# "alphabetical", "manual" or "random" (reshuffled on every round).
+order = "alphabetical"
+# Used when order = "manual": folder names, in order. Shows not listed come last.
+manual_order = []
+# How many hours of programme are generated in advance.
+hours_ahead = 48
+
+[logo]
+enabled = true
+file = "assets/logo.png"
+# "top-right", "top-left", "bottom-right" or "bottom-left"
+corner = "top-right"
+# Logo width, as a percentage of the picture width.
+size_percent = 11.0
+# 0.0 (invisible) - 1.0 (solid)
+opacity = 0.7
+# Distance from the picture edges, in pixels.
+margin = 48
+
+[video]
+width = 1920
+height = 1080
+fps = 25
+# Kilobits per second.
+bitrate_kbps = 5000
+# "auto", "nvenc", "qsv", "vaapi", "amf" or "cpu".
+# "auto" really tests each hardware encoder at startup, then falls back to cpu.
+encoder = "auto"
+# libx264 speed/quality trade-off (only for the cpu encoder).
+x264_preset = "veryfast"
+
+[audio]
+# Audio tracks of the channel, in order. Always present, on every episode.
+languages = ["ron", "eng"]
+bitrate_kbps = 160
+# Language assumed for audio tracks that do not declare one.
+untagged_language = "eng"
+# Even out the volume between episodes and between audio tracks.
+normalize = true
+loudness_lufs = -16.0
+
+[subtitles]
+# Subtitle tracks of the channel, in order. Always present (empty if the episode has none).
+languages = ["ron", "eng"]
+# Language assumed for subtitles that do not declare one (e.g. "Episode.srt").
+untagged_language = "ron"
+# Track offered first / marked as default: "ron", "eng" or "none".
+default = "ron"
+# Fallback for players that cannot show DVB subtitles: draws one language into
+# the picture, for everybody. "none" = off, otherwise a language, e.g. "ron".
+burn = "none"
+# Text height as a percentage of the picture height.
+font_size_percent = 5.0
+# Optional .ttf/.otf font. Empty = the bundled DejaVu Sans Bold.
+font = ""
+
+[ffmpeg]
+# Leave empty to search in PATH, or give the full path to the executables.
+ffmpeg = ""
+ffprobe = ""
+# Seconds of video prepared in advance: covers episode changes and lets new
+# viewers start quickly.
+buffer_seconds = 8

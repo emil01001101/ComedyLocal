@@ -1,0 +1,325 @@
+"""The programme: blocks of consecutive episodes, rotating between shows.
+
+The generator works one episode at a time on a small JSON-friendly *state*:
+
+    positions  show -> sort key of the last episode scheduled
+    queue      shows still to come in the current round
+    current    show whose block is being filled
+    left       episodes left in that block
+
+The state reached after each item is stored next to it, so the future can be
+regenerated from any point without losing anybody's place. Positions are sort
+keys, not indexes: adding or deleting files never shifts them.
+"""
+
+from __future__ import annotations
+
+import bisect
+import copy
+import json
+import logging
+import math
+import random
+from dataclasses import dataclass, field
+
+from . import naming
+from .config import Config
+from .db import Database
+
+log = logging.getLogger(__name__)
+
+KEEP_HISTORY = 24 * 3600
+
+
+@dataclass
+class Episode:
+    id: int
+    path: str
+    series: str
+    season: int | None
+    number: int | None
+    title: str
+    sort_key: list
+    duration: float
+    media: dict
+    status: str
+
+    @classmethod
+    def from_row(cls, row) -> "Episode":
+        return cls(
+            row["episode_id"], row["path"], row["series"], row["season"], row["episode"],
+            row["title"], json.loads(row["sort_key"]), row["file_duration"],
+            json.loads(row["media"]), row["status"],
+        )
+
+
+@dataclass
+class Item:
+    id: int
+    start: float
+    duration: float
+    episode: Episode
+
+    @property
+    def end(self) -> float:
+        return self.start + self.duration
+
+
+@dataclass
+class Rotation:
+    """Pure rotation logic, independent of the clock and of the database."""
+    catalogue: dict[str, list[Episode]]          # sorted episodes of every show
+    block_size: int = 4
+    order: str = "alphabetical"
+    manual_order: list[str] = field(default_factory=list)
+    rng: random.Random = field(default_factory=random.Random)
+
+    def __post_init__(self) -> None:
+        self.catalogue = {name: eps for name, eps in self.catalogue.items() if eps}
+        self._keys = {name: [e.sort_key for e in eps] for name, eps in self.catalogue.items()}
+
+    def new_round(self, previous: str | None) -> list[str]:
+        shows = sorted(self.catalogue, key=naming.natural_key)
+        if self.order == "manual":
+            wanted = {name.casefold(): i for i, name in enumerate(self.manual_order)}
+            shows.sort(key=lambda name: wanted.get(name.casefold(), len(wanted)))
+        elif self.order == "random":
+            self.rng.shuffle(shows)
+            if len(shows) > 1 and shows[0] == previous:
+                shows.append(shows.pop(0))
+        return shows
+
+    def step(self, state: dict) -> tuple[Episode, dict]:
+        """Choose the next episode; returns it with the new state."""
+        state = {
+            "positions": dict(state.get("positions", {})), "queue": list(state.get("queue", [])),
+            "current": state.get("current"), "left": state.get("left", 0),
+        }
+        if not self.catalogue:
+            raise LookupError("no episodes")
+        show = state["current"]
+        if show in self.catalogue and state["left"] > 0:
+            index = self._after(show, state)
+            if index < len(self.catalogue[show]):
+                return self._take(show, index, state)
+        while True:  # the block is complete, or the show ran out of episodes: next show
+            if not state["queue"]:
+                state["queue"] = self.new_round(state["current"])
+            show = state["queue"].pop(0)
+            if show in self.catalogue:
+                break
+        state["current"], state["left"] = show, self.block_size
+        index = self._after(show, state)
+        return self._take(show, index if index < len(self.catalogue[show]) else 0, state)
+
+    def _after(self, show: str, state: dict) -> int:
+        position = state["positions"].get(show)
+        return 0 if position is None else bisect.bisect_right(self._keys[show], position)
+
+    def _take(self, show: str, index: int, state: dict) -> tuple[Episode, dict]:
+        episode = self.catalogue[show][index]
+        state["positions"][show] = episode.sort_key
+        state["left"] -= 1
+        return episode, state
+
+
+_ITEM_SQL = """
+SELECT s.id, s.start, s.duration, s.episode_id, e.path, e.series, e.season, e.episode, e.title,
+       e.sort_key, e.media, e.status, e.duration AS file_duration
+FROM schedule s JOIN episodes e ON e.id = s.episode_id
+"""
+
+
+class Schedule:
+    """The programme of one channel, stored in SQLite. All times are Unix times."""
+
+    def __init__(self, config: Config, db: Database, channel: str):
+        self.config = config
+        self.db = db
+        self.channel = channel
+
+    # --- generation ---
+
+    def _episodes(self) -> dict[str, list[Episode]]:
+        excluded = {name.casefold() for name in self.config.library.exclude}
+        catalogue: dict[str, list[Episode]] = {}
+        for row in self.db.query(
+            "SELECT id AS episode_id, path, series, season, episode, title, sort_key, media, status,"
+            " duration AS file_duration FROM episodes WHERE status='ok'"
+        ):
+            if row["series"].casefold() in excluded:
+                continue
+            if row["season"] == 0 and not self.config.library.include_specials:
+                continue
+            catalogue.setdefault(row["series"], []).append(Episode.from_row(row))
+        for episodes in catalogue.values():
+            episodes.sort(key=lambda e: e.sort_key)
+        return catalogue
+
+    def _rotation(self) -> Rotation:
+        options = self.config.schedule
+        return Rotation(self._episodes(), options.block_size, options.order, options.manual_order)
+
+    def _airtime(self, seconds: float) -> float:
+        """Whole number of frames, so that episodes join exactly."""
+        fps = self.config.video.fps
+        return max(1, math.floor(seconds * fps + 1e-6)) / fps
+
+    def _settings_signature(self) -> str:
+        options, library = self.config.schedule, self.config.library
+        return json.dumps([
+            options.block_size, options.order, options.manual_order,
+            sorted(library.exclude), library.include_specials,
+        ])
+
+    def prepare(self, now: float) -> None:
+        """Call at startup: honours changed settings, then fills the programme."""
+        signature = self._settings_signature()
+        stored = self.db.get_state(self.channel, "settings")
+        if stored is not None and stored != signature:
+            log.info("Schedule settings changed: regenerating everything after the current episode")
+            self.regenerate(now)
+        self.db.set_state(self.channel, "settings", signature)
+        self.refresh(now)
+
+    def regenerate(self, now: float) -> None:
+        with self.db.transaction():
+            current = self.at(now)
+            if current is None:
+                return
+            row = self.db.one("SELECT state_after FROM schedule WHERE id=?", current.id)
+            state = json.loads(row["state_after"])
+            # Complete the block on air (with its new size), then go on with the
+            # shows that follow it in the new order.
+            show = current.episode.series
+            queue = self._rotation().new_round(show)
+            if self.config.schedule.order != "random" and show in queue:
+                queue = queue[queue.index(show) + 1:]
+            state["queue"] = queue
+            state["left"] = max(0, self.config.schedule.block_size - self._aired_in_block(current))
+            self.db.execute(
+                "DELETE FROM schedule WHERE channel=? AND start>?", self.channel, current.start
+            )
+            self.db.set_state(self.channel, "rotation", state)
+
+    def _aired_in_block(self, current: Item) -> int:
+        count = 0
+        for row in self.db.query(
+            _ITEM_SQL + " WHERE s.channel=? AND s.start<=? ORDER BY s.start DESC, s.id DESC LIMIT ?",
+            self.channel, current.start, self.config.schedule.block_size,
+        ):
+            if row["series"] != current.episode.series:
+                break
+            count += 1
+        return count
+
+    def extend(self, now: float) -> int:
+        """Generate the programme up to the configured horizon."""
+        horizon = now + self.config.schedule.hours_ahead * 3600
+        last = self.db.one(
+            "SELECT MAX(start+duration) AS finish FROM schedule WHERE channel=?", self.channel
+        )["finish"]
+        start = max(last, now) if last is not None else now
+        if start >= horizon:
+            return 0
+        rotation = self._rotation()
+        if not rotation.catalogue:
+            return 0
+        state = self.db.get_state(self.channel, "rotation", {})
+        added = 0
+        with self.db.transaction():
+            while start < horizon:
+                episode, state = rotation.step(state)
+                duration = self._airtime(episode.duration)
+                self.db.execute(
+                    "INSERT INTO schedule(channel, start, duration, episode_id, state_after)"
+                    " VALUES(?,?,?,?,?)",
+                    self.channel, start, duration, episode.id, json.dumps(state),
+                )
+                start += duration
+                added += 1
+            self.db.set_state(self.channel, "rotation", state)
+            self.db.execute(
+                "DELETE FROM schedule WHERE channel=? AND start+duration<?",
+                self.channel, now - KEEP_HISTORY,
+            )
+        return added
+
+    # --- queries ---
+
+    def _items(self, where: str, *args) -> list[Item]:
+        return [
+            Item(row["id"], row["start"], row["duration"], Episode.from_row(row))
+            for row in self.db.query(f"{_ITEM_SQL} WHERE s.channel=? AND {where}", self.channel, *args)
+        ]
+
+    def at(self, moment: float) -> Item | None:
+        # The tolerance absorbs floating point noise where two items meet.
+        moment += 0.001
+        items = self._items(
+            "s.start<=? AND s.start+s.duration>? ORDER BY s.start DESC LIMIT 1", moment, moment
+        )
+        return items[0] if items else None
+
+    def between(self, start: float, end: float) -> list[Item]:
+        return self._items("s.start+s.duration>? AND s.start<? ORDER BY s.start, s.id", start, end)
+
+    def upcoming(self, moment: float, limit: int) -> list[Item]:
+        return self._items("s.start>? ORDER BY s.start, s.id LIMIT ?", moment + 0.001, limit)
+
+    def get(self, item_id: int) -> Item | None:
+        items = self._items("s.id=?", item_id)
+        return items[0] if items else None
+
+    # --- changes ---
+
+    def _retime(self, moment: float) -> None:
+        """Close gaps and overlaps in everything that starts after ``moment``."""
+        current = self.at(moment)
+        cursor = current.end if current else moment
+        for item in self.upcoming(current.start if current else moment - 0.002, 1_000_000):
+            if abs(item.start - cursor) > 1e-6:
+                self.db.execute("UPDATE schedule SET start=? WHERE id=?", cursor, item.id)
+            cursor += item.duration
+
+    def refresh(self, now: float) -> None:
+        """After a library scan: drop vanished files, follow changed durations, top up."""
+        with self.db.transaction():
+            current = self.at(now)
+            dropped = 0
+            for item in self.upcoming(current.start if current else now - 0.002, 1_000_000):
+                if item.episode.status != "ok":
+                    self.db.execute("DELETE FROM schedule WHERE id=?", item.id)
+                    dropped += 1
+                    continue
+                duration = self._airtime(item.episode.duration)
+                if abs(duration - item.duration) > 0.001:
+                    self.db.execute("UPDATE schedule SET duration=? WHERE id=?", duration, item.id)
+            if dropped:
+                log.warning("%d scheduled episodes are gone; the programme was recalculated", dropped)
+            self._retime(now)
+        self.extend(now)
+
+    def cut(self, item: Item, moment: float, now: float) -> None:
+        """End ``item`` at ``moment`` (skip, failure, vanished file); the rest moves up."""
+        with self.db.transaction():
+            moment = min(moment, item.end)
+            if moment - item.start < 0.04:
+                self.db.execute("DELETE FROM schedule WHERE id=?", item.id)
+                moment = item.start
+            else:
+                self.db.execute(
+                    "UPDATE schedule SET duration=? WHERE id=?", moment - item.start, item.id
+                )
+            cursor = moment
+            for following in self.upcoming(item.start, 1_000_000):
+                self.db.execute("UPDATE schedule SET start=? WHERE id=?", cursor, following.id)
+                cursor += following.duration
+        self.extend(now)
+
+    def shift(self, since: float, delta: float) -> None:
+        """Move everything not finished at ``since`` later by ``delta`` ("pause" mode)."""
+        self.db.execute(
+            "UPDATE schedule SET start=start+? WHERE channel=? AND start+duration>?",
+            delta, self.channel, since,
+        )

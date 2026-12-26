@@ -1,0 +1,312 @@
+# ComedyLocal
+
+Your own comedy TV channel at home. Put your shows in a folder, start one command, and every
+IPTV player on the local network gets a live channel with a programme guide and a logo.
+
+It is a **live channel, not video on demand**: everybody sees the same thing at the same moment.
+It runs entirely on your computer. After installation it needs no internet and no cloud service.
+
+- Shows take turns, four consecutive episodes at a time, and each show remembers where it was.
+- FFmpeg runs only while somebody is watching. An idle server uses practically no processor time.
+- All viewers share one encoder, whether they use MPEG-TS or HLS.
+- Two audio tracks and two subtitle tracks (Romanian and English by default). Every viewer
+  chooses their own in the player, without affecting anybody else.
+- Hardware encoding (NVENC, Quick Sync, VAAPI, AMF) when it really works, otherwise x264.
+- One Python program, for Linux and Windows.
+
+> [!WARNING]
+> **For the local network only.** There is no password. Do not open or forward port 8383 in your
+> router. To watch from elsewhere, connect to your home with a VPN such as WireGuard.
+
+## Contents
+
+[Folder layout](#folder-layout) · [Linux](#install-on-linux) · [Windows](#install-on-windows) ·
+[Players](#add-the-channel-to-a-player) · [Languages](#change-the-audio-or-subtitle-language) ·
+[Logo](#replace-the-logo) · [Settings](#settings) · [Firewall](#firewall) ·
+[Problems](#common-problems) · [How it works](#how-it-works) · [Choices](#choices-made) ·
+[Tests](#tests) · [Alternatives](#alternatives)
+
+## Folder layout
+
+Each direct subfolder is one show:
+
+```text
+Series/
+├── My Show/
+│   ├── Season 1/
+│   │   ├── My Show S01E01 Pilot.mkv
+│   │   ├── My Show S01E01 Pilot.ro.srt
+│   │   └── My Show S01E02 Second Day.mkv
+│   └── Season 2/…
+└── Exemplul Meu/
+    ├── 1x01.mp4
+    └── 1x02.mp4
+```
+
+- Video: `mkv`, `mp4`, `avi`, `mov`, `m4v`, `ts`, `webm`.
+- Order: `S01E01`, `1x01`, `Season 1/Episode 01`; otherwise natural order (2 before 10).
+- Samples, trailers and extras are ignored. Season 00 is left out unless you turn it on.
+- Subtitles next to the video: `.srt` or `.ass` with the same name, optionally with the language:
+  `.ro` `.ron` `.rum` `.en` `.eng`. UTF-8, Windows-1250 and ISO-8859-2 are recognised.
+- Subtitles inside the video also work, both text and pictures (Blu-ray, DVD).
+
+Your files are only ever read, never changed.
+
+## Install on Linux
+
+You need Python 3.11+ and FFmpeg. On Debian and Ubuntu:
+
+```bash
+sudo apt install ffmpeg python3-venv git
+```
+
+```bash
+git clone https://github.com/emil01001101/ComedyLocal.git && cd ComedyLocal
+```
+
+```bash
+./start.sh --media "/media/series"
+```
+
+The first start prepares a private Python environment, creates `config.toml` with your folder,
+reads the library and prints the address to use. Afterwards `./start.sh` is enough. If you
+prefer to manage Python yourself:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt && python -m comedylocal
+```
+
+**Start with the computer:** use [deploy/comedylocal.service](deploy/comedylocal.service);
+the steps are written at the top of the file.
+
+**Hardware encoding:** the user that runs ComedyLocal must be allowed to use the graphics card,
+usually by being in the `video` and `render` groups.
+
+## Install on Windows
+
+In PowerShell:
+
+```powershell
+winget install Python.Python.3.13
+winget install Gyan.FFmpeg
+```
+
+Open a **new** window, download this project (green *Code* button → *Download ZIP*) and unpack it
+to a folder such as `C:\ComedyLocal`. Then:
+
+```powershell
+cd C:\ComedyLocal
+.\start.bat --media "D:\Series"
+```
+
+Afterwards a double click on `start.bat` is enough. In `config.toml`, write Windows paths in
+**single** quotes: `media_dir = 'D:\Series'`. If FFmpeg is not in PATH, set the full paths of
+`ffmpeg.exe` and `ffprobe.exe` under `[ffmpeg]`.
+
+**Start with the computer (Task Scheduler):**
+
+1. Open *Task Scheduler* → *Create Task…* and name it `ComedyLocal`.
+2. *General*: choose *Run whether user is logged on or not*.
+3. *Triggers* → *New…* → *At startup*.
+4. *Actions* → *New…* → *Start a program*:
+   - Program: `C:\ComedyLocal\.venv\Scripts\python.exe`
+   - Arguments: `-m comedylocal`
+   - Start in: `C:\ComedyLocal`
+5. *Conditions*: clear *Start the task only if the computer is on AC power* on a laptop.
+6. *Settings*: clear *Stop the task if it runs longer than…*, and turn on *If the task fails,
+   restart every 1 minute*.
+
+Run `start.bat` once by hand first. A network drive letter such as `Z:` does not exist for such a
+task; use `'\\server\share\Series'` instead.
+
+## Add the channel to a player
+
+The link is `http://SERVER-ADDRESS:8383/playlist.m3u`, for example
+`http://192.168.1.20:8383/playlist.m3u`. The server prints it at startup, and the web page
+`http://SERVER-ADDRESS:8383/` has a *Copy* button.
+
+| Address | What it is |
+| --- | --- |
+| `/` | Web page: now, next, today, viewers, player, *Next episode*, *Rescan library* |
+| `/playlist.m3u` | Channel list (MPEG-TS) |
+| `/playlist.m3u?format=hls` | The same list with HLS, for players that prefer it |
+| `/epg.xml` | Programme guide (XMLTV) |
+| `/logo.png` | Channel logo |
+| `/live/comedylocal.ts` | The channel as MPEG-TS |
+| `/live/comedylocal.m3u8` | The channel as HLS |
+| `/api/status` | Status as JSON |
+
+**VLC**: *Media → Open Network Stream…*, paste the link, *Play*. VLC does not show a guide.
+
+**Kodi**: *Add-ons → Install from repository → PVR clients → PVR IPTV Simple Client*. In its
+settings, set *M3U playlist URL* to the link and, under *EPG*, *XMLTV URL* to
+`http://SERVER-ADDRESS:8383/epg.xml`. Restart Kodi and open *TV*.
+
+**TiviMate**: *Add playlist → M3U playlist → Enter URL*. The guide address is offered from the
+playlist; if it is not, add `…/epg.xml` under *Settings → EPG*.
+
+Menu names differ a little between versions of these players.
+
+## Change the audio or subtitle language
+
+The channel always has the same tracks: audio *Romanian* and *English*, subtitles *Romanian* and
+*English*. The choice belongs to your player and stays valid when the episode changes.
+
+| Player | Audio | Subtitles |
+| --- | --- | --- |
+| VLC | *Audio → Audio Track* | *Subtitle → Sub Track* |
+| Kodi | During playback: *OK → Settings (gear) → Audio settings → Audio stream* | *OK → Settings (gear) → Subtitle settings*, enable them and choose the track |
+| TiviMate | During playback: *OK*, then the audio track button | *OK*, then the subtitles (CC) button |
+| Web page | *Audio* list below the player | *Subtitles* list below the player |
+
+- An episode with a single audio track has it in both places, so there is never silence.
+- An episode without subtitles has an empty track. The next one that has them shows them again.
+- Audio without a language tag counts as `untagged_language` from `config.toml`. Commentary
+  tracks are ignored.
+
+If your player cannot show DVB subtitles, use the HLS list (text subtitles) or set `burn = "ron"`
+under `[subtitles]`. That draws them into the picture, **for everybody**.
+
+## Replace the logo
+
+Replace `assets/logo.png` with your own PNG, ideally with a transparent background and at least
+400 pixels wide. The new logo is picked up at the next episode, and the guide and
+web page use the same file. Size, corner, opacity and margin are under `[logo]`. If the file is
+missing or damaged, the channel carries on without a logo and the log says so.
+
+## Settings
+
+Everything is in `config.toml`, with an explanation next to each setting; the original is
+[comedylocal/config.example.toml](comedylocal/config.example.toml). Restart after a change. Mistakes
+are reported at startup, with the name of the setting. To check without starting:
+
+```bash
+./start.sh --check
+```
+
+The ones you are most likely to want:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `[library] media_dir` | – | Folder with the shows |
+| `[library] exclude` | `[]` | Shows never to air |
+| `[channel] mode` | `"live"` | `"pause"` freezes the channel while nobody is watching |
+| `[channel] idle_timeout` | `30` | Seconds before FFmpeg stops after the last viewer |
+| `[schedule] block_size` | `4` | Consecutive episodes per show |
+| `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
+| `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `cpu` |
+| `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |
+
+## Firewall
+
+Allow port 8383 from the local network only.
+
+Linux with ufw (adjust the network to yours):
+
+```bash
+sudo ufw allow from 192.168.0.0/16 to any port 8383 proto tcp
+```
+
+Windows, in PowerShell as administrator:
+
+```powershell
+New-NetFirewallRule -DisplayName "ComedyLocal" -Direction Inbound -Protocol TCP -LocalPort 8383 -Action Allow -Profile Private -RemoteAddress LocalSubnet
+```
+
+The Windows network must be marked as *Private*. Do not create any rule in the router.
+
+## Common problems
+
+| Problem | What to do |
+| --- | --- |
+| *FFmpeg was not found* | Install it, open a new window, or set the paths under `[ffmpeg]`. |
+| The player cannot connect | Try `http://SERVER-ADDRESS:8383/` in a browser on that device. If it does not open, it is the firewall, or the device is on a guest Wi-Fi. Do not use `localhost` on another device. |
+| Port already in use | Change `port` under `[server]`, and the link in the player. |
+| The channel stutters | The computer cannot encode fast enough. Look for `Video encoder:` in the log. Try hardware encoding, `x264_preset = "ultrafast"`, or 1280x720. On Wi-Fi, lower `bitrate_kbps`. |
+| Hardware encoding is not chosen | The log says why each encoder was rejected. On Linux check the driver and the `render` group. |
+| A show is missing | See the log for *skipping*; damaged files are left out. Press *Rescan library*. New files enter the part of the schedule that has not been generated yet, so up to 48 hours later. |
+| No subtitles | Check that the track is on in the player. The name of an external file must begin with the name of the video. Otherwise see `burn` above. |
+| Wrong letters in subtitles | Save the file as UTF-8. |
+| Guide times are wrong | Check the clock and time zone of the server and of the player's device. |
+| *Next episode* seems late | Players hold a few seconds of video, and about 8 more were already sent. |
+| Something else | Start with `--verbose`, which also logs FFmpeg's messages. |
+
+## How it works
+
+```text
+schedule (SQLite) → one FFmpeg per episode → splicer → ring buffer → MPEG-TS viewers
+                    picture, logo, audio       ↑     → packager    → HLS viewers
+                                    subtitles (Pillow → DVB / WebVTT)
+```
+
+**Continuous time between episodes.** Each episode has its own FFmpeg process, whose output starts
+again from zero. Players take such a jump badly: they freeze, or lose sync. So viewers never get
+FFmpeg's stream directly. A small MPEG-TS splicer in Python sits in between:
+
+- It writes its own channel tables, which never change, so the player always sees the same picture,
+  two audio and two subtitle tracks, whatever the file contains.
+- It moves all timestamps to one endless 90 kHz clock. The first picture of an episode comes
+  exactly one frame (3600 ticks at 25 fps) after the last picture of the previous one.
+- Audio frames (21.3 ms) do not line up with pictures (40 ms). Frames that would overlap at the
+  joint are dropped, and the rest is moved by at most 11 ms, so the sound is also regular.
+- Continuity counters keep counting, and every episode begins with a key frame.
+
+`tests/test_splice.py` joins three very different files (two audio tracks with subtitles → one
+untagged track without subtitles at another size and frame rate → an old AVI) and checks that
+**every** picture and audio step is exactly the same length, that nothing fails to decode, and that
+sound, picture and subtitles are still in sync.
+
+**Subtitles.** FFmpeg cannot turn text subtitles into DVB subtitles, so ComedyLocal draws the text
+with Pillow, encodes it as DVB subtitles itself, and keeps the result in `data/cache`. This happens
+in the background and never delays the picture. HLS gets the same text as WebVTT.
+
+**Slow viewers.** Each viewer reads from a shared buffer. One that falls more than about 30 seconds
+behind is disconnected; the others never notice.
+
+**Failures.** If FFmpeg stops unexpectedly it is restarted at the right position. After three
+failures on the same episode, the channel moves on to the next one.
+
+## Choices made
+
+Where the wishes left room, the simple solution was chosen:
+
+- The port is 8383 and the interface is in English. Subtitles and audio are whatever your files have.
+- New shows join at the next round. A new episode of a show already in rotation is aired when its
+  turn comes.
+- Subtitles made of pictures exist only in MPEG-TS; HLS has no format for them.
+- DVB has no "default subtitle" mark. The default language is listed first, and the player decides
+  whether to turn it on. HLS does have the mark.
+- HDR films are not tone-mapped, so they look a little washed out.
+- `data/` contains only the schedule and caches. Delete it to start from scratch.
+- Hardware encoders are tested by encoding *and* decoding a sample, because a driver may report
+  success and still write pictures that cannot be played.
+
+## Tests
+
+The tests make their own clips with FFmpeg:
+
+```bash
+.venv/bin/python -m pip install -r requirements-dev.txt && .venv/bin/python -m pytest
+```
+
+Tested on Ubuntu with Python 3.14 and FFmpeg 8.0, with x264 and with VAAPI on an AMD card, and the
+web page in Chromium. **Not tested yet:** Windows, NVENC, Quick Sync and AMF, and real VLC, Kodi and
+TiviMate installations. Reports are welcome.
+
+## Alternatives
+
+Looked at before writing this one. They are bigger, and better if you want many channels:
+
+- [ErsatzTV](https://github.com/ErsatzTV/legacy) and its successor [ErsatzTV Next](https://github.com/ErsatzTV/next)
+- [Tunarr](https://tunarr.com/)
+- [dizqueTV](https://github.com/vexorian/dizquetv)
+- [ffplayout](https://github.com/ffplayout/ffplayout), for 24/7 broadcasting
+
+They normally choose one audio language on the server, or draw the subtitles into the picture. The
+reason for this project is that every viewer can choose both, in an ordinary IPTV player.
+
+## Licence
+
+[MIT](LICENSE). Included third-party files: the DejaVu Sans Bold font
+([licence](comedylocal/fonts/LICENSE-DejaVu.txt)) and [hls.js](https://github.com/video-dev/hls.js)
+([Apache 2.0](comedylocal/static/hls.LICENSE.txt)).

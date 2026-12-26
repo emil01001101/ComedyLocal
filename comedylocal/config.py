@@ -1,0 +1,278 @@
+"""Loading and validation of config.toml."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from . import languages
+
+CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
+ENCODERS = ("auto", "nvenc", "qsv", "vaapi", "amf", "cpu")
+X264_PRESETS = (
+    "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
+)
+
+
+class ConfigError(Exception):
+    """One or more invalid settings; the message is meant for the user."""
+
+
+@dataclass
+class LibraryConfig:
+    media_dir: str = ""
+    rescan_minutes: int = 30
+    exclude: list[str] = field(default_factory=list)
+    include_specials: bool = False
+
+
+@dataclass
+class ServerConfig:
+    host: str = "0.0.0.0"
+    port: int = 8383
+    data_dir: str = "data"
+
+
+@dataclass
+class ChannelConfig:
+    id: str = "comedylocal"
+    name: str = "ComedyLocal"
+    group: str = "Comedy"
+    mode: str = "live"
+    idle_timeout: float = 30
+
+
+@dataclass
+class ScheduleConfig:
+    block_size: int = 4
+    order: str = "alphabetical"
+    manual_order: list[str] = field(default_factory=list)
+    hours_ahead: float = 48
+
+
+@dataclass
+class LogoConfig:
+    enabled: bool = True
+    file: str = "assets/logo.png"
+    corner: str = "top-right"
+    size_percent: float = 11.0
+    opacity: float = 0.7
+    margin: int = 48
+
+
+@dataclass
+class VideoConfig:
+    width: int = 1920
+    height: int = 1080
+    fps: int = 25
+    bitrate_kbps: int = 5000
+    encoder: str = "auto"
+    x264_preset: str = "veryfast"
+
+
+@dataclass
+class AudioConfig:
+    languages: list[str] = field(default_factory=lambda: ["ron", "eng"])
+    bitrate_kbps: int = 160
+    untagged_language: str = "eng"
+    normalize: bool = True
+    loudness_lufs: float = -16.0
+
+
+@dataclass
+class SubtitleConfig:
+    languages: list[str] = field(default_factory=lambda: ["ron", "eng"])
+    untagged_language: str = "ron"
+    default: str = "ron"
+    burn: str = "none"
+    font_size_percent: float = 5.0
+    font: str = ""
+
+
+@dataclass
+class FFmpegConfig:
+    ffmpeg: str = ""
+    ffprobe: str = ""
+    buffer_seconds: float = 8
+
+
+@dataclass
+class Config:
+    library: LibraryConfig = field(default_factory=LibraryConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
+    channel: ChannelConfig = field(default_factory=ChannelConfig)
+    schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    logo: LogoConfig = field(default_factory=LogoConfig)
+    video: VideoConfig = field(default_factory=VideoConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
+    subtitles: SubtitleConfig = field(default_factory=SubtitleConfig)
+    ffmpeg: FFmpegConfig = field(default_factory=FFmpegConfig)
+    base_dir: Path = field(default_factory=Path.cwd)
+
+    def resolve(self, value: str) -> Path:
+        path = Path(value).expanduser()
+        return path if path.is_absolute() else self.base_dir / path
+
+    @property
+    def media_dir(self) -> Path:
+        return self.resolve(self.library.media_dir)
+
+    @property
+    def data_dir(self) -> Path:
+        return self.resolve(self.server.data_dir)
+
+
+SECTIONS = [f.name for f in fields(Config) if f.name != "base_dir"]
+
+
+def _check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+        errors.append(f"{where}: expected true or false, got {value!r}")
+    elif isinstance(default, (int, float)):
+        # TOML "48" and "48.0" are both fine wherever the value makes sense.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(f"{where}: expected a number, got {value!r}")
+        elif isinstance(default, int) and value == int(value):
+            return int(value)
+        else:
+            return value
+    elif isinstance(default, str):
+        if isinstance(value, str):
+            return value.strip()
+        errors.append(f'{where}: expected text in quotes, got {value!r}')
+    elif isinstance(default, list):
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            return [v.strip() for v in value]
+        errors.append(f'{where}: expected a list of texts, e.g. ["ron", "eng"]')
+    return default
+
+
+def from_dict(data: dict[str, Any], base_dir: Path) -> Config:
+    """Build a validated Config; raises ConfigError listing every problem."""
+    errors: list[str] = []
+    config = Config(base_dir=base_dir)
+    for section_name, content in data.items():
+        if section_name not in SECTIONS:
+            errors.append(f"[{section_name}]: unknown section (known: {', '.join(SECTIONS)})")
+            continue
+        if not isinstance(content, dict):
+            errors.append(f"[{section_name}]: must be a section")
+            continue
+        section = getattr(config, section_name)
+        known = {f.name for f in fields(section)}
+        for key, value in content.items():
+            where = f"[{section_name}] {key}"
+            if key not in known:
+                errors.append(f"{where}: unknown option (known: {', '.join(sorted(known))})")
+                continue
+            setattr(section, key, _check_type(where, getattr(section, key), value, errors))
+    if not errors:
+        _validate(config, errors)
+    if errors:
+        raise ConfigError("Invalid configuration:\n" + "\n".join(f"  - {e}" for e in errors))
+    return config
+
+
+def _validate(config: Config, errors: list[str]) -> None:
+    def between(where: str, value: float, low: float, high: float) -> None:
+        if not low <= value <= high:
+            errors.append(f"{where}: must be between {low} and {high}, got {value}")
+
+    def integer(where: str, value: float) -> None:
+        if value != int(value):
+            errors.append(f"{where}: must be a whole number, got {value}")
+
+    def one_of(where: str, value: str, allowed: tuple[str, ...]) -> None:
+        if value not in allowed:
+            errors.append(f'{where}: must be one of {", ".join(allowed)}; got "{value}"')
+
+    def language(where: str, value: str) -> str:
+        code = languages.normalize(value)
+        if code is None:
+            errors.append(f'{where}: unknown language "{value}" (use codes such as "ron", "eng")')
+        return code or value
+
+    if not config.library.media_dir:
+        errors.append("[library] media_dir: set the folder that contains your shows")
+    elif not config.media_dir.is_dir():
+        errors.append(f"[library] media_dir: folder not found: {config.media_dir}")
+    between("[library] rescan_minutes", config.library.rescan_minutes, 0, 100_000)
+    between("[server] port", config.server.port, 1, 65535)
+    integer("[server] port", config.server.port)
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", config.channel.id):
+        errors.append("[channel] id: use only letters, digits, '-' and '_'")
+    if not config.channel.name:
+        errors.append("[channel] name: must not be empty")
+    one_of("[channel] mode", config.channel.mode, ("live", "pause"))
+    between("[channel] idle_timeout", config.channel.idle_timeout, 0, 86400)
+
+    between("[schedule] block_size", config.schedule.block_size, 1, 1000)
+    integer("[schedule] block_size", config.schedule.block_size)
+    one_of("[schedule] order", config.schedule.order, ("alphabetical", "manual", "random"))
+    between("[schedule] hours_ahead", config.schedule.hours_ahead, 1, 24 * 14)
+
+    one_of("[logo] corner", config.logo.corner, CORNERS)
+    between("[logo] size_percent", config.logo.size_percent, 1, 50)
+    between("[logo] opacity", config.logo.opacity, 0, 1)
+    between("[logo] margin", config.logo.margin, 0, 500)
+    integer("[logo] margin", config.logo.margin)
+
+    video = config.video
+    between("[video] width", video.width, 160, 3840)
+    between("[video] height", video.height, 120, 2160)
+    if video.width % 2 or video.height % 2:
+        errors.append("[video] width/height: must be even numbers")
+    between("[video] fps", video.fps, 10, 60)
+    integer("[video] fps", video.fps)
+    between("[video] bitrate_kbps", video.bitrate_kbps, 100, 50_000)
+    integer("[video] bitrate_kbps", video.bitrate_kbps)
+    one_of("[video] encoder", video.encoder, ENCODERS)
+    one_of("[video] x264_preset", video.x264_preset, X264_PRESETS)
+
+    for name, section, low in (("audio", config.audio, 1), ("subtitles", config.subtitles, 0)):
+        section.languages = [language(f"[{name}] languages", v) for v in section.languages]
+        if not low <= len(section.languages) <= 8:
+            errors.append(f"[{name}] languages: list between {low} and 8 languages")
+        if len(set(section.languages)) != len(section.languages):
+            errors.append(f"[{name}] languages: the same language is listed twice")
+        section.untagged_language = language(
+            f"[{name}] untagged_language", section.untagged_language
+        )
+    between("[audio] bitrate_kbps", config.audio.bitrate_kbps, 64, 384)
+    integer("[audio] bitrate_kbps", config.audio.bitrate_kbps)
+    between("[audio] loudness_lufs", config.audio.loudness_lufs, -40, -5)
+
+    subs = config.subtitles
+    for option in ("default", "burn"):
+        value = getattr(subs, option).lower()
+        if value not in ("none", ""):
+            value = language(f"[subtitles] {option}", value)
+            if option == "default" and value not in subs.languages:
+                errors.append(f'[subtitles] default: "{value}" is not in [subtitles] languages')
+        setattr(subs, option, value or "none")
+    between("[subtitles] font_size_percent", subs.font_size_percent, 2, 15)
+    if subs.font and not config.resolve(subs.font).is_file():
+        errors.append(f"[subtitles] font: file not found: {config.resolve(subs.font)}")
+    between("[ffmpeg] buffer_seconds", config.ffmpeg.buffer_seconds, 2, 30)
+
+
+def load(path: Path, media_dir: str | None = None) -> Config:
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(
+            f"{path} is not valid TOML: {exc}\n"
+            "  Hint: Windows paths need single quotes, e.g. media_dir = 'D:\\Series'"
+        ) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Cannot read {path}: {exc}") from None
+    if media_dir:
+        data.setdefault("library", {})["media_dir"] = media_dir
+    return from_dict(data, path.resolve().parent)

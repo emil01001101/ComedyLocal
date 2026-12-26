@@ -1,0 +1,54 @@
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from comedylocal import config
+from conftest import make_config
+
+ROOT = Path(__file__).parent.parent
+
+
+def test_example_matches_the_defaults(tmp_path):
+    data = tomllib.loads((ROOT / "comedylocal/config.example.toml").read_text(encoding="utf-8"))
+    data["library"]["media_dir"] = str(tmp_path)
+    loaded = config.from_dict(data, tmp_path)
+    default = config.Config(base_dir=tmp_path)
+    default.library.media_dir = str(tmp_path)
+    assert loaded == default
+    for section in config.SECTIONS:  # and every option is documented
+        assert set(data[section]) == set(vars(getattr(default, section)))
+
+
+def test_all_errors_are_reported_together(tmp_path):
+    with pytest.raises(config.ConfigError) as error:
+        make_config(tmp_path, channel={"mode": "vod"}, server={"port": 99999},
+                    audio={"languages": ["klingon"]}, logo={"corner": "middle"})
+    text = str(error.value)
+    for expected in ("[channel] mode", "[server] port", "klingon", "[logo] corner"):
+        assert expected in text
+
+
+def test_wrong_types_and_unknown_options(tmp_path):
+    with pytest.raises(config.ConfigError) as error:
+        make_config(tmp_path, schedule={"block_size": "four", "colour": 1}, nonsense={})
+    text = str(error.value)
+    assert "block_size" in text and "colour" in text and "nonsense" in text
+
+
+def test_missing_media_folder(tmp_path):
+    with pytest.raises(config.ConfigError, match="folder not found"):
+        make_config(tmp_path, library={"media_dir": str(tmp_path / "nope")})
+
+
+def test_languages_are_normalised(tmp_path):
+    loaded = make_config(tmp_path, audio={"languages": ["ro", "English"]}, subtitles={"default": "RO"})
+    assert loaded.audio.languages == ["ron", "eng"]
+    assert loaded.subtitles.default == "ron"
+
+
+def test_backslash_hint(tmp_path):
+    file = tmp_path / "config.toml"
+    file.write_text('[library]\nmedia_dir = "D:\\Seriale"\n', encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="single quotes"):
+        config.load(file)

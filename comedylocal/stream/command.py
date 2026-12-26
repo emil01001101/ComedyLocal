@@ -1,0 +1,129 @@
+"""The FFmpeg command line for one episode (or what is left of it)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..config import Config
+from ..ffmpeg import Encoder, Tools
+
+LOUDNORM_DELAY = 3.0       # loudnorm looks this far ahead before it lets sound out
+
+
+@dataclass(frozen=True)
+class Overlay:
+    """A ready-made logo picture and its place on the final frame."""
+    file: Path
+    x: int
+    y: int
+
+
+@dataclass(frozen=True)
+class Burn:
+    """Subtitles drawn into the picture: a prepared file, or an image track."""
+    file: Path | None = None
+    track: int | None = None
+
+
+def choose_audio(media: dict, wanted: list[str], untagged: str) -> list[int | None]:
+    """The source track for every audio slot of the channel (None: the file is silent).
+
+    A slot whose language is missing gets the main track of the file, never silence.
+    """
+    tracks = media.get("audio", [])
+    tracks = [t for t in tracks if not t["commentary"]] or tracks
+    if not tracks:
+        return [None] * len(wanted)
+    main = next((t for t in tracks if t["default"]), tracks[0])
+    result = []
+    for language in wanted:
+        matching = [t for t in tracks if (t["language"] or untagged) == language]
+        matching.sort(key=lambda t: (t["language"] is None, not t["default"], t["position"]))
+        result.append((matching or [main])[0]["position"])
+    return result
+
+
+def video_chain(config: Config) -> str:
+    video = config.video
+    w, h = video.width, video.height
+    return ",".join([
+        "bwdif=mode=send_frame:deint=interlaced",
+        # "dar" honours non-square pixels (DVDs); the result has square ones.
+        f"scale=w='max(2,trunc(min({w},{h}*dar)/2+0.01)*2)':h='max(2,trunc(min({h},{w}/dar)/2+0.01)*2)'"
+        ":out_color_matrix=bt709:out_range=tv",
+        "setsar=1",
+        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+        # The same colour description on every episode keeps the video header identical.
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        f"fps={video.fps}:start_time=0",
+        "format=yuv420p",
+        "tpad=stop_mode=clone:stop_duration=5",      # the picture may end before the sound
+    ])
+
+
+def build(
+    config: Config, tools: Tools, encoder: Encoder, source: Path, media: dict,
+    position: float, duration: float, burst: float,
+    logo: Overlay | None = None, burn: Burn | None = None,
+) -> list[str]:
+    """``burst``: seconds to deliver at full speed before settling at normal speed."""
+    video, audio = config.video, config.audio
+    args = [tools.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "warning", *encoder.global_args]
+    # FFmpeg can only finish what it has read, and loudnorm holds back a few seconds.
+    if audio.normalize:
+        burst += LOUDNORM_DELAY
+    args += ["-re"]
+    if tools.initial_burst:
+        args += ["-readrate_initial_burst", f"{max(0.5, burst):.3f}"]
+    if tools.catchup:
+        # Without it FFmpeg 8 takes the burst for a delay and throttles it to 1.05x.
+        args += ["-readrate_catchup", "50"]
+    args += ["-ss", f"{position:.3f}", "-i", str(source)]
+    inputs = 1
+
+    graph = [f"[0:{media['video']['index']}]{video_chain(config)}[picture]"]
+    picture = "picture"
+    if burn is not None:
+        if burn.file is not None:
+            args += ["-canvas_size", f"{video.width}x{video.height}", "-i", str(burn.file)]
+            graph.append(f"[{inputs}:s:0]null[words]")
+            inputs += 1
+        else:
+            graph.append(f"[0:s:{burn.track}]scale={video.width}:{video.height}[words]")
+        graph.append(f"[{picture}][words]overlay=eof_action=pass[subtitled]")
+        picture = "subtitled"
+    if logo is not None:
+        args += ["-i", str(logo.file)]
+        graph.append(f"[{picture}][{inputs}:v]overlay={logo.x}:{logo.y}:eof_action=repeat[branded]")
+        picture = "branded"
+        inputs += 1
+    graph.append(f"[{picture}]format=yuv420p{encoder.filter_suffix}[v]")
+
+    slots = choose_audio(media, audio.languages, audio.untagged_language)
+    for track in dict.fromkeys(slots):
+        users = [i for i, t in enumerate(slots) if t == track]
+        if track is None:
+            chain = "anullsrc=r=48000:cl=stereo"
+        else:
+            chain = f"[0:a:{track}]aresample=48000:async=1:first_pts=0"
+            chain += ",aformat=sample_fmts=fltp:channel_layouts=stereo"
+            if audio.normalize:
+                chain += f",loudnorm=I={audio.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000"
+                chain += ",asetpts=N/SR/TB"      # its last piece comes with a wrong time
+            chain += ",apad"
+        outputs = "".join(f"[a{i}]" for i in users)
+        graph.append(f"{chain},asplit={len(users)}{outputs}")
+
+    args += ["-filter_complex", ";".join(graph), "-map", "[v]"]
+    for index in range(len(slots)):
+        args += ["-map", f"[a{index}]"]
+    args += [
+        "-map_metadata", "-1", "-map_chapters", "-1",
+        *encoder.args(video),
+        "-c:a", "aac", "-b:a", f"{audio.bitrate_kbps}k", "-ar", "48000", "-ac", "2",
+        "-t", f"{duration:.3f}", "-shortest", "-max_muxing_queue_size", "4096",
+        # One audio frame per packet: they can be dropped or kept one by one at a joint.
+        "-pes_payload_size", "0", "-flush_packets", "1", "-f", "mpegts", "pipe:1",
+    ]
+    return args
