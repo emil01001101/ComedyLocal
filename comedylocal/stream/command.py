@@ -49,6 +49,8 @@ def video_chain(config: Config) -> str:
     w, h = video.width, video.height
     return ",".join([
         "bwdif=mode=send_frame:deint=interlaced",
+        # Before scaling: pictures of a 50 or 60 fps file that are not sent cost nothing more.
+        f"fps={video.fps}:start_time=0",
         # "dar" honours non-square pixels (DVDs); the result has square ones.
         f"scale=w='max(2,trunc(min({w},{h}*dar)/2+0.01)*2)':h='max(2,trunc(min({h},{w}/dar)/2+0.01)*2)'"
         ":out_color_matrix=bt709:out_range=tv",
@@ -56,7 +58,6 @@ def video_chain(config: Config) -> str:
         f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
         # The same colour description on every episode keeps the video header identical.
         "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
-        f"fps={video.fps}:start_time=0",
         "format=yuv420p",
         "tpad=stop_mode=clone:stop_duration=5",      # the picture may end before the sound
     ])

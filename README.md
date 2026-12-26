@@ -12,6 +12,7 @@ It runs entirely on your computer. After installation it needs no internet and n
 - Two audio tracks and two subtitle tracks (Romanian and English by default). Every viewer
   chooses their own in the player, without affecting anybody else.
 - Hardware encoding (NVENC, Quick Sync, VAAPI, AMF) when it really works, otherwise x264.
+- Sent in Full HD (1920x1080, 25 pictures per second), never more. Larger files, such as 4K, are reduced.
 - One Python program, for Linux and Windows.
 
 > [!WARNING]
@@ -20,11 +21,24 @@ It runs entirely on your computer. After installation it needs no internet and n
 
 ## Contents
 
-[Folder layout](#folder-layout) · [Linux](#install-on-linux) · [Windows](#install-on-windows) ·
+[Requirements](#requirements) · [Folder layout](#folder-layout) · [Linux](#install-on-linux) · [Windows](#install-on-windows) ·
 [Players](#add-the-channel-to-a-player) · [Languages](#change-the-audio-or-subtitle-language) ·
 [Logo](#replace-the-logo) · [Settings](#settings) · [Firewall](#firewall) ·
 [Problems](#common-problems) · [How it works](#how-it-works) · [Choices](#choices-made) ·
 [Tests](#tests) · [Alternatives](#alternatives)
+
+## Requirements
+
+Viewers share one encoder, so the number of viewers hardly matters for the server. Each one needs
+about 6 Mbit/s of network.
+
+- **System:** Windows 10/11 or a Linux with Python 3.11+ (Ubuntu 24.04, Debian 12 or newer), 64-bit,
+  and FFmpeg 6.1 or newer (tested with 8.0).
+- **Processor:** 4 cores. On an old Core i7-4790K, sending a Full HD file kept 1.5 of 8 threads busy
+  without hardware encoding and 0.9 with it; a 4K file 3.7 and 2.6.
+- **Memory:** 4 GB; 8 GB if you have 4K files.
+- **Players:** anything that plays 1080p H.264, including Android and Android TV. Android cannot be
+  the server.
 
 ## Folder layout
 
@@ -194,6 +208,7 @@ The ones you are most likely to want:
 | `[channel] idle_timeout` | `30` | Seconds before FFmpeg stops after the last viewer |
 | `[schedule] block_size` | `4` | Consecutive episodes per show |
 | `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
+| `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
 | `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `cpu` |
 | `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |
 

@@ -296,3 +296,19 @@ def test_burned_subtitles_are_in_the_picture(tools, tmp_path):
     # On the screen from 0 to 1.5 s and from 3 to 4 s after joining at 2 s.
     assert white(0.8) > 100 and white(3.5) > 100
     assert white(2.2) < 10 and white(4.6) < 10
+
+
+def test_a_4k_file_is_sent_in_full_hd(tools, tmp_path):
+    """Also next to an ordinary file: size, rate and rhythm never change."""
+    config = make_config(tmp_path, video={"width": 1920, "height": 1080, "bitrate_kbps": 5000})
+    show = tmp_path / "media" / "Show"
+    large = make_clip(show / "a.mkv", 2, size="3840x2160", fps="60", audio=[("eng", 440)], pattern=True)
+    small = make_clip(show / "b.mkv", 2, size="1280x720", fps="24000/1001", audio=[("eng", 440)])
+    episodes = [asyncio.run(episode_of(tools, config, clip)) for clip in (large, small)]
+    recorder, _ = play(tools, config, [(episodes[0], 0.5, 1), (episodes[1], 0, 1), (episodes[0], 0, 1)])
+    (tmp_path / "out.ts").write_bytes(recorder.bytes())
+    pictures = ffprobe(tmp_path / "out.ts", "-select_streams", "v", "-show_frames")["frames"]
+    assert len(pictures) == 75
+    assert {(p["width"], p["height"]) for p in pictures} == {(1920, 1080)}
+    times = [int(p["pts"]) for p in pictures]
+    assert {b - a for a, b in zip(times, times[1:])} == {3600}

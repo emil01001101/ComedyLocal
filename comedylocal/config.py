@@ -224,8 +224,8 @@ def _validate(config: Config, errors: list[str]) -> None:
     integer("[logo] margin", config.logo.margin)
 
     video = config.video
-    between("[video] width", video.width, 160, 3840)
-    between("[video] height", video.height, 120, 2160)
+    between("[video] width", video.width, 160, 1920)       # never more than Full HD
+    between("[video] height", video.height, 120, 1080)
     if video.width % 2 or video.height % 2:
         errors.append("[video] width/height: must be even numbers")
     between("[video] fps", video.fps, 10, 60)

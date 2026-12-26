@@ -52,3 +52,12 @@ def test_backslash_hint(tmp_path):
     file.write_text('[library]\nmedia_dir = "D:\\Seriale"\n', encoding="utf-8")
     with pytest.raises(config.ConfigError, match="single quotes"):
         config.load(file)
+
+
+def test_the_picture_is_never_larger_than_full_hd(tmp_path):
+    video = config.Config().video
+    assert (video.width, video.height) == (1920, 1080)
+    with pytest.raises(config.ConfigError) as error:
+        make_config(tmp_path, video={"width": 3840, "height": 2160})
+    assert "[video] width: must be between 160 and 1920" in str(error.value)
+    assert "[video] height: must be between 120 and 1080" in str(error.value)
