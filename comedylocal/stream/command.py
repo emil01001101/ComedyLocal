@@ -17,7 +17,7 @@ class Overlay:
     file: Path
     x: int
     y: int
-    visible: tuple[float, float] | None = None       # from, to: seconds of this stretch; None = always
+    visible: tuple[tuple[float, float], ...] = ()    # from, to: seconds of this stretch; empty = always
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,8 @@ def build(
         args += ["-i", str(overlay.file)]
         when = ""
         if overlay.visible:
-            when = f":enable='between(t,{overlay.visible[0]:.3f},{overlay.visible[1]:.3f})'"
+            times = "+".join(f"between(t,{begin:.3f},{end:.3f})" for begin, end in overlay.visible)
+            when = f":enable='{times}'"
         graph.append(
             f"[{picture}][{inputs}:v]overlay={overlay.x}:{overlay.y}:eof_action=repeat{when}[{name}]")
         picture = name

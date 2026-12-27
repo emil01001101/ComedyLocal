@@ -8,7 +8,7 @@ import time
 from collections import deque
 from typing import Callable
 
-from ..banner import Banner, window
+from ..banner import Banner, windows
 from ..config import Config
 from ..db import Database
 from ..ffmpeg import Encoder, Tools, choose_encoder, spawn, terminate
@@ -151,9 +151,9 @@ class Channel(Live):
         if self._announced is None or self.head is None:
             return
         item, announced = self._announced
-        times = window(self.config, item)
+        times = windows(self.config, item)
         following = self.schedule.upcoming(item.start, 1)
-        wrong = bool(times and following) and self.head < item.start + times[1] and (
+        wrong = bool(times and following) and self.head < item.start + times[-1][1] and (
             following[0].episode.id != announced)
         if (wrong or self._drawn != self._picture_settings()) and item.end - self.head > 5:
             self._interrupt("restart")
@@ -308,7 +308,7 @@ class Channel(Live):
         burn = await self._burn(episode, position, preparation)
         logo = await asyncio.to_thread(self.logo.overlay, config.video)
         banner = await asyncio.to_thread(
-            self.banner.overlay, item, following[0].episode, position, config) if following else None
+            self.banner.overlay, item, following[0].episode, position, config, logo) if following else None
         burst = self.config.ffmpeg.buffer_seconds + self.clock() - start
         args = command.build(
             config, self.tools, encoder, source, episode.media,

@@ -55,20 +55,22 @@ file = "assets/logo.png"
 # "top-left", "top-right", "bottom-right" or "bottom-left"
 corner = "top-left"
 # Logo width, as a percentage of the picture width.
-size_percent = 7.0
+size_percent = 3.5
 # 0.0 (invisible) - 1.0 (solid)
 opacity = 0.35
 # Distance from the picture edges, in pixels.
 margin = 48
 
-# "Up next" and the name of the next episode, shown for a moment towards the end.
+# "Up next" with the show and the episode that follow, shown for a moment beside the logo.
 [banner]
 enabled = true
 text = "Up next"
 # How long it stays on the screen.
-seconds = 15
-# How many seconds before the end of the episode it appears.
-before_end = 120
+seconds = 10
+# How often it appears, by the clock: 15 = at 20:00, 20:15, 20:30... 0 = not by the clock.
+every_minutes = 15
+# Also this many seconds before the end of every episode; 0 = not then.
+before_end = 0
 
 # A second channel in the playlist that shows what is on now and in the next hours, as a
 # page on the screen. It works on every TV, also where the app has no programme guide.

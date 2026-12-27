@@ -61,7 +61,7 @@ class LogoConfig:
     enabled: bool = True
     file: str = "assets/logo.png"
     corner: str = "top-left"
-    size_percent: float = 7.0
+    size_percent: float = 3.5
     opacity: float = 0.35
     margin: int = 48
 
@@ -70,8 +70,9 @@ class LogoConfig:
 class BannerConfig:
     enabled: bool = True
     text: str = "Up next"
-    seconds: float = 15
-    before_end: float = 120
+    seconds: float = 10
+    every_minutes: float = 15
+    before_end: float = 0
 
 
 @dataclass
@@ -290,7 +291,10 @@ def validate(config: Config, errors: list[str]) -> None:
     if len(config.banner.text) > 40:
         errors.append("[banner] text: use at most 40 characters")
     between("[banner] seconds", config.banner.seconds, 3, 60)
-    between("[banner] before_end", config.banner.before_end, 5, 1800)
+    if config.banner.every_minutes:                       # 0 = not by the clock
+        between("[banner] every_minutes", config.banner.every_minutes, 1, 1440)
+    if config.banner.before_end:                          # 0 = not at the end
+        between("[banner] before_end", config.banner.before_end, 5, 1800)
 
     between("[guide] hours", config.guide.hours, 1, 24)
 

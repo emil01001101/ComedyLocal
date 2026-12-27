@@ -1,10 +1,11 @@
-"""The "Up next" banner shown for a moment towards the end of every episode."""
+"""The "Up next" banner: shown for a moment every quarter of an hour, next to the logo."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import math
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -18,14 +19,24 @@ log = logging.getLogger(__name__)
 _LABEL, _TEXT, _BACKGROUND = (255, 194, 71, 255), (255, 255, 255, 255), (16, 15, 12, 205)
 
 
-def window(config: Config, item: Item) -> tuple[float, float] | None:
+def windows(config: Config, item: Item) -> list[tuple[float, float]]:
     """When it is visible, in seconds from the beginning of the episode."""
     options = config.banner
-    begin = item.duration - options.before_end
-    # Not in something so short that it would come right after the previous one.
-    if not options.enabled or begin < options.seconds:
-        return None
-    return begin, min(begin + options.seconds, item.duration)
+    latest = item.duration - options.seconds
+    if not options.enabled or latest < 0:
+        return []
+    begins = []
+    if options.every_minutes:
+        # By the clock (at 20:00, 20:15...), however long the episodes are.
+        step = options.every_minutes * 60
+        moment = math.ceil(item.start / step) * step
+        while moment < item.end:
+            begins.append(moment - item.start)
+            moment += step
+    if options.before_end:
+        begins.append(max(0.0, item.duration - options.before_end))
+    # Never cut short by the end of the episode: rather a few seconds early.
+    return [(begin, begin + options.seconds) for begin in sorted({min(b, latest) for b in begins})]
 
 
 class Banner:
@@ -33,21 +44,23 @@ class Banner:
         self.config = config
         self._warned = False
 
-    def overlay(self, item: Item, following: Episode, position: float, config: Config) -> Overlay | None:
+    def overlay(self, item: Item, following: Episode, position: float, config: Config,
+                logo: Overlay | None = None) -> Overlay | None:
         """``position``: where in the episode the picture begins. None: nothing to show."""
-        times = window(config, item)
-        if times is None or times[1] - position < 1:
+        times = [(max(0.0, begin - position), end - position)
+                 for begin, end in windows(config, item) if end - position >= 1]
+        if not times:
             return None
         try:
-            overlay = self._prepare(following, config)
+            overlay = self._prepare(following, config, logo)
         except Exception as exc:                     # an unusable font: the channel goes on without it
             if not self._warned:
                 log.warning("The \"up next\" banner cannot be drawn: %s", exc)
             self._warned = True
             return None
-        return Overlay(*overlay, visible=(max(0.0, times[0] - position), times[1] - position))
+        return Overlay(*overlay, visible=tuple(times))
 
-    def _prepare(self, following: Episode, config: Config) -> tuple[Path, int, int]:
+    def _prepare(self, following: Episode, config: Config, logo: Overlay | None) -> tuple[Path, int, int]:
         video, font = config.video, config.subtitles.font
         show = following.series
         episode = "  ".join(part for part in (number_text(following), following.title) if part)
@@ -64,10 +77,14 @@ class Banner:
             picture.save(target)
         with Image.open(target) as picture:
             width = picture.width
-        # At the top, where it never covers subtitles, and away from the logo.
+        # At the top, where it never covers subtitles, and right beside the logo if that is there too.
         margin = round(self.config.logo.margin * video.height / self.config.video.height)
-        left = not (config.logo.enabled and config.logo.corner == "top-left")
-        x = margin if left else video.width - width - margin
+        vertical, side = self.config.logo.corner.split("-")
+        taken = margin
+        if logo is not None and vertical == "top":
+            with Image.open(logo.file) as picture:
+                taken += picture.width + round(video.height * 0.015)
+        x = taken if side == "left" else video.width - width - taken
         return target, max(0, min(x, video.width - width)), margin
 
 

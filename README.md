@@ -324,7 +324,9 @@ The ones you are most likely to want:
 | `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
 | `[video] adapt` | `true` | Lower the quality if the computer cannot keep up |
-| `[banner] enabled`, `text` | `true`, `"Up next"` | The announcement, shown for 15 seconds, 2 minutes before the end |
+| `[banner] enabled`, `text` | `true`, `"Up next"` | The announcement, the next show and episode, beside the logo |
+| `[banner] every_minutes`, `seconds` | `15`, `10` | How often it appears (by the clock: 20:00, 20:15...) and for how long |
+| `[banner] before_end` | `0` | Also this many seconds before the end of every episode (`0` = not then) |
 | `[guide] channel`, `hours` | `true`, `6` | The channel that shows the programme on the screen, and how far ahead (1 to 24 hours) |
 | `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `v4l2m2m` (Raspberry Pi 4), `cpu` |
 | `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |

@@ -6,12 +6,13 @@ import re
 import pytest
 from PIL import Image
 
-from comedylocal.banner import Banner, window
-from comedylocal.config import ConfigError
+from comedylocal.banner import Banner, windows
+from comedylocal.config import Config, ConfigError
 from comedylocal.db import Database
 from comedylocal.ffmpeg import Encoder
 from comedylocal.journal import Journal
 from comedylocal.library import Library
+from comedylocal.logo import Logo
 from comedylocal.schedule import Episode, Item
 from comedylocal.settings import Settings
 from comedylocal.stream import quality
@@ -130,22 +131,48 @@ def _item(duration=1200.0, number=2, title="Second"):
     return Item(number, 0.0, duration, episode)
 
 
-def test_banner_times_and_place(tmp_path):
-    config = make_config(tmp_path, logo={"enabled": True, "corner": "top-left"})
-    assert window(config, _item(1200)) == (1080, 1095)
-    assert window(config, _item(125)) is None                       # too short an episode
-    banner, following = Banner(config), _item().episode
-    overlay = banner.overlay(_item(1200), following, 0, config)
-    assert overlay.visible == (1080, 1095)
-    with Image.open(overlay.file) as picture:
-        assert overlay.x + picture.width + overlay.y == 640          # on the right: the logo is on the left
-    assert banner.overlay(_item(1200), following, 1085, config).visible == (0, 10)
-    assert banner.overlay(_item(1200), following, 1095, config) is None
-    long = _item(title="Very " * 100).episode
-    with Image.open(banner.overlay(_item(1200), long, 0, config).file) as picture:
-        assert picture.width < 640 * 0.55
+def test_banner_times():
+    config = Config()
+    quarter = 900.0
+
+    def at(start, duration):
+        return windows(config, Item(1, start, duration, _item().episode))
+    assert at(quarter * 4, 1200) == [(0, 10), (900, 910)]           # by the clock, not from the beginning
+    assert at(quarter * 4 + 600, 2700) == [(300, 310), (1200, 1210), (2100, 2110)]
+    assert at(quarter * 4 + 60, 600) == []                          # no quarter of an hour in it
+    assert at(quarter * 4 + 600, 304) == [(294, 304)]               # complete before the episode ends
+    assert at(quarter * 4, 5) == []
+    config.banner.before_end = 120
+    assert at(quarter * 4, 1200) == [(0, 10), (900, 910), (1080, 1090)]
+    config.banner.every_minutes = 0
+    assert at(quarter * 4, 1200) == [(1080, 1090)]
     config.banner.enabled = False
-    assert banner.overlay(_item(1200), following, 0, config) is None
+    assert at(quarter * 4, 1200) == []
+
+
+def test_banner_is_beside_the_logo(tmp_path):
+    config = make_config(tmp_path, logo={"enabled": True, "corner": "top-left"})
+    item, following = _item(1200), _item().episode
+    banner, logo = Banner(config), Logo(config).overlay()
+
+    def width(overlay):
+        with Image.open(overlay.file) as picture:
+            return picture.width
+    overlay = banner.overlay(item, following, 0, config, logo)
+    assert overlay.visible == ((0, 10), (900, 910))
+    assert overlay.y == logo.y and 0 < overlay.x - (logo.x + width(logo)) < 15
+    assert banner.overlay(item, following, 905, config, logo).visible == ((0, 5),)
+    assert banner.overlay(item, following, 910, config, logo) is None
+    assert banner.overlay(item, following, 0, config, None).x == logo.x                # no logo: in its place
+    config.logo.corner = "top-right"
+    logo = Logo(config).overlay()
+    overlay = banner.overlay(item, following, 0, config, logo)
+    assert overlay.y == logo.y and 0 < logo.x - (overlay.x + width(overlay)) < 15
+    config.logo.corner = "bottom-left"                                                 # never over the subtitles
+    overlay = banner.overlay(item, following, 0, config, Logo(config).overlay())
+    assert overlay.y < 60 and overlay.x == overlay.y
+    long = _item(title="Very " * 100).episode
+    assert width(banner.overlay(item, long, 0, config)) < 640 * 0.55
 
 
 def test_banner_is_in_the_picture_only_at_its_time(tools, tmp_path):
@@ -153,7 +180,7 @@ def test_banner_is_in_the_picture_only_at_its_time(tools, tmp_path):
     from pipeline import FAST, episode_of
     from test_splice import frame_at
     import subprocess
-    config = make_config(tmp_path, banner={"seconds": 3, "before_end": 5})
+    config = make_config(tmp_path, banner={"seconds": 3, "before_end": 5, "every_minutes": 0})
     clip = make_clip(tmp_path / "media/Show/a.mp4", 10, color="white", size="640x360", audio=())
     episode = asyncio.run(episode_of(tools, config, clip))
     overlay = Banner(config).overlay(Item(1, 0, 10, episode), _item().episode, 2, config)
