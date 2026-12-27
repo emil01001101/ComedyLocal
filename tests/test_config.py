@@ -45,6 +45,7 @@ def test_languages_are_normalised(tmp_path):
     loaded = make_config(tmp_path, audio={"languages": ["ro", "English"]}, subtitles={"default": "RO"})
     assert loaded.audio.languages == ["ron", "eng"]
     assert loaded.subtitles.default == "ron"
+    assert config.Config().subtitles.default == "none"      # off until a viewer asks for them
 
 
 def test_backslash_hint(tmp_path):

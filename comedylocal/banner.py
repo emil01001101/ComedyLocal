@@ -22,18 +22,19 @@ _SIZES = 2.0, 3.2, 2.3     # of the label, the show and the episode: percentages
 def windows(config: Config, item: Item) -> list[tuple[float, float]]:
     """When it is visible, in seconds from the beginning of the episode."""
     options = config.banner
-    latest = item.duration - options.seconds
+    length = item.duration - item.lead
+    latest = length - options.seconds
     if not options.enabled or latest < 0:
         return []
     begins = []
     if options.every_minutes:
         # Counted from the beginning of the episode, so never right after it has begun.
         step = moment = options.every_minutes * 60
-        while moment < item.duration:
+        while moment < length:
             begins.append(moment)
             moment += step
     if options.before_end:
-        begins.append(max(0.0, item.duration - options.before_end))
+        begins.append(max(0.0, length - options.before_end))
     # Never cut short by the end of the episode: rather a few seconds early.
     return [(begin, begin + options.seconds) for begin in sorted({min(b, latest) for b in begins})]
 

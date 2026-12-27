@@ -82,6 +82,7 @@ def make_config(tmp_path: Path, **sections) -> config_module.Config:
         "video": {"width": 640, "height": 360, "bitrate_kbps": 800, "encoder": "cpu",
                   "x264_preset": "ultrafast"},
         "logo": {"enabled": False},
+        "ident": {"enabled": False},
     }
     for name, values in sections.items():
         data.setdefault(name, {}).update(values)

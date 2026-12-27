@@ -73,6 +73,15 @@ every_minutes = 15
 # Also this many seconds before the end of every episode; 0 = not then.
 before_end = 0
 
+# A short clip of the channel itself, played between programmes, without the logo over it.
+[ident]
+enabled = true
+# Best in the format of the channel: 1920x1080, 25 pictures per second.
+file = "assets/ident.mp4"
+# "shows"    = when one show ends and another begins
+# "episodes" = before every episode
+between = "shows"
+
 # A second channel in the playlist that shows what is on now and in the next hours, as a
 # page on the screen. It works on every TV, also where the app has no programme guide.
 [guide]
@@ -113,8 +122,9 @@ loudness_lufs = -16.0
 languages = ["ron", "eng"]
 # Language assumed for subtitles that do not declare one (e.g. "Episode.srt").
 untagged_language = "ron"
-# Track offered first / marked as default: "ron", "eng" or "none".
-default = "ron"
+# Shown without being asked for, in players that honour it: "ron", "eng" or "none".
+# With "none" subtitles are off until a viewer turns them on.
+default = "none"
 # Fallback for players that cannot show DVB subtitles: draws one language into
 # the picture, for everybody. "none" = off, otherwise a language, e.g. "ron".
 burn = "none"

@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS schedule (
     start REAL NOT NULL,                -- Unix time
     duration REAL NOT NULL,
     episode_id INTEGER NOT NULL,
-    state_after TEXT NOT NULL           -- rotation state once this item is scheduled
+    state_after TEXT NOT NULL,          -- rotation state once this item is scheduled
+    lead REAL NOT NULL DEFAULT 0        -- seconds of "duration" that the ident before it takes
 );
 CREATE INDEX IF NOT EXISTS schedule_start ON schedule(channel, start);
 CREATE TABLE IF NOT EXISTS state (
@@ -92,6 +93,9 @@ class Database:
                 error.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
                 raise error
             self._connection.executescript(SCHEMA)
+            columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(schedule)")}
+            if "lead" not in columns:                # made by an earlier version
+                self._connection.execute("ALTER TABLE schedule ADD COLUMN lead REAL NOT NULL DEFAULT 0")
             self._connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         except sqlite3.Error:
             self._connection.close()

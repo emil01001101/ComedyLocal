@@ -10,9 +10,10 @@ It runs entirely on your computer. After installation it needs no internet and n
 - FFmpeg runs only while somebody is watching. An idle server uses practically no processor time.
 - All viewers share one encoder, whether they use MPEG-TS or HLS.
 - Two audio tracks and two subtitle tracks (Romanian and English by default). Every viewer
-  chooses their own in the player, without affecting anybody else.
+  chooses their own in the player, without affecting anybody else. Subtitles are off at first.
 - The programme is on the TV too: inside the channel, as in digital television, and on a second
   channel that shows the next six hours on the screen, for any player.
+- A short clip of the channel is played between two shows.
 - Hardware encoding (NVENC, Quick Sync, VAAPI, AMF, Raspberry Pi 4) when it really works, otherwise x264.
 - Sent in Full HD (1920x1080, 25 pictures per second), never more. Larger files, such as 4K, are reduced.
 - Shows, their order, the logo and the "Up next" announcement can be changed from the web page while
@@ -29,7 +30,7 @@ It runs entirely on your computer. After installation it needs no internet and n
 
 [Requirements](#requirements) · [Folder layout](#folder-layout) · [Linux](#install-on-linux) · [Windows](#install-on-windows) ·
 [Players](#add-the-channel-to-a-player) · [Languages](#change-the-audio-or-subtitle-language) ·
-[Logo](#replace-the-logo) · [Settings](#settings) · [Firewall](#firewall) ·
+[Logo](#replace-the-logo) · [Clip between shows](#the-clip-between-shows) · [Settings](#settings) · [Firewall](#firewall) ·
 [Problems](#common-problems) · [How it works](#how-it-works) · [Choices](#choices-made) ·
 [Tests](#tests) · [Alternatives](#alternatives)
 
@@ -71,7 +72,7 @@ Series/
 │   │   ├── My Show S01E01 Pilot.ro.srt
 │   │   └── My Show S01E02 Second Day.mkv
 │   └── Season 2/…
-└── Exemplul Meu/
+└── Another Show/
     ├── 1x01.mp4
     └── 1x02.mp4
 ```
@@ -267,6 +268,9 @@ A playlist added before this version must be refreshed in the app to show the ne
 The channel always has the same tracks: audio *Romanian* and *English*, subtitles *Romanian* and
 *English*. The choice belongs to your player and stays valid when the episode changes.
 
+Subtitles are off until you turn them on. To have them on from the start, set `default` under
+`[subtitles]` to a language. An app that is itself set to show subtitles may still do so.
+
 | Player | Audio | Subtitles |
 | --- | --- | --- |
 | VLC | *Audio → Audio Track* | *Subtitle → Sub Track* |
@@ -298,6 +302,17 @@ Replace `assets/logo.png` with your own PNG, ideally with a transparent backgrou
 400 pixels wide. The new logo is picked up at the next episode, and the guide and
 web page use the same file. Size, corner, opacity and margin are under `[logo]`. If the file is
 missing or damaged, the channel carries on without a logo and the log says so.
+
+## The clip between shows
+
+When one show ends and another begins, the channel plays `assets/ident.mp4`: 15 seconds, Full HD, without the
+logo or the announcement over it. It is part of the schedule, so everybody sees it at the same moment, and in
+the guide it belongs to the episode that follows.
+
+To use your own, replace the file or set `file` under `[ident]`; 1920x1080 at 25 pictures per second needs no
+conversion of size or speed. The clip is encoded once more with the settings of the channel, like everything
+else, because the stream must never change its format. `between = "episodes"` plays it before every episode,
+`enabled = false` never. If the file is missing or damaged, the channel carries on without it.
 
 ## Settings
 
@@ -334,9 +349,11 @@ The ones you are most likely to want:
 | `[banner] enabled`, `text` | `true`, `"Up next"` | The announcement, the next show and episode, beside the logo |
 | `[banner] every_minutes`, `seconds` | `15`, `10` | Minutes from the beginning of an episode until it appears (in long ones again at 30, 45...), and seconds it stays |
 | `[banner] before_end` | `0` | Also this many seconds before the end of every episode (`0` = not then) |
+| `[ident] enabled`, `between` | `true`, `"shows"` | The clip between shows, or before every episode (`"episodes"`) |
 | `[guide] channel`, `hours` | `true`, `6` | The channel that shows the programme on the screen, and how far ahead (1 to 24 hours) |
 | `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `v4l2m2m` (Raspberry Pi 4), `cpu` |
 | `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |
+| `[subtitles] default` | `"none"` | Subtitles that are on from the start, e.g. `"eng"` |
 
 ## Firewall
 
@@ -366,7 +383,7 @@ The Windows network must be marked as *Private*. Do not create any rule in the r
 | The channel stutters | See *Station* on the web page. If the picture was lowered, the computer is too slow: try hardware encoding (`Video encoder:` in the log). If not, it is probably the network: on Wi-Fi, lower `bitrate_kbps`. |
 | Hardware encoding is not chosen | The log says why each encoder was rejected. On Linux check the driver and the `render` group (`video` on a Raspberry Pi). |
 | A show is missing | Look at *Station* on the web page for episodes that cannot be played, and at *Channel settings* for shows that are switched off. New files enter the guide at its end; press *Rebuild the guide* to see them sooner. |
-| No subtitles | Check that the track is on in the player. The name of an external file must begin with the name of the video. Otherwise see `burn` above. |
+| No subtitles | They are off at first: turn the track on in the player. The name of an external file must begin with the name of the video. Otherwise see `burn` above. |
 | Wrong letters in subtitles | Save the file as UTF-8. |
 | Times in the player's guide are wrong | Check the clock and time zone of the player's device, and the clock of the server. |
 | Times on the *ComedyLocal Guide* channel or in the *Up next* announcement are wrong | They use the time zone of the server. On Linux: `sudo timedatectl set-timezone Europe/Madrid` (yours), then restart ComedyLocal. |
@@ -424,7 +441,7 @@ Where the wishes left room, the simple solution was chosen:
 - New shows join at the next round. A new episode of a show already in rotation is aired when its
   turn comes.
 - Subtitles made of pictures exist only in MPEG-TS; HLS has no format for them.
-- DVB has no "default subtitle" mark. The default language is listed first, and the player decides
+- DVB has no "default subtitle" mark: a language set as `default` is listed first, and the player decides
   whether to turn it on. HLS does have the mark.
 - Files that do not say how their colours are stored are taken for what players assume: BT.709 in HD,
   BT.601 in SD.

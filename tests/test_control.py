@@ -142,7 +142,10 @@ def test_banner_times():
     assert at(3600, 900) == []                                      # too short for it
     assert at(3600, 904) == [(894, 904)]                            # complete before the episode ends
     assert at(3600, 5) == []
+    after_ident = Item(1, 3600, 1215, _item().episode, 15)
+    assert windows(config, after_ident) == [(900, 910)]             # counted without the ident
     config.banner.before_end = 120
+    assert windows(config, after_ident) == [(900, 910), (1080, 1090)]
     assert at(3600, 1200) == [(900, 910), (1080, 1090)]
     config.banner.every_minutes = 0
     assert at(3600, 1200) == [(1080, 1090)]

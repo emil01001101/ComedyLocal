@@ -197,3 +197,84 @@ def test_empty_library(tmp_path):
     schedule, _ = make(tmp_path, {})
     schedule.prepare(T0)
     assert schedule.at(T0) is None
+
+
+# --- the ident between shows ---
+
+def with_ident(tmp_path, shows, seconds=15, db=None, **options):
+    schedule, db = make(tmp_path, shows, db, **options)
+    schedule.config.ident.enabled = True
+    schedule.ident_seconds = seconds
+    return schedule, db
+
+
+def leads(schedule):
+    return [(f"{i.episode.series}{i.episode.number}", i.lead) for i in schedule.between(T0, T0 + 100 * HOUR)]
+
+
+def contiguous(schedule):
+    items = schedule.between(T0, T0 + 100 * HOUR)
+    assert all(b.start == pytest.approx(a.end, abs=1e-4) for a, b in zip(items, items[1:]))
+    assert all(i.duration == pytest.approx(1200 + i.lead) for i in items)
+
+
+def test_an_ident_where_the_show_changes(tmp_path):
+    schedule, _ = with_ident(tmp_path, {"A": 4, "B": 4}, block_size=2, hours_ahead=2)
+    schedule.prepare(T0)
+    assert leads(schedule) == [("A1", 0), ("A2", 0), ("B1", 15), ("B2", 0), ("A3", 15), ("A4", 0)]
+    contiguous(schedule)
+    schedule.extend(T0 + 1200)                                      # continues from the show scheduled last
+    assert leads(schedule)[6] == ("B3", 15)
+    schedule.config.ident.between = "episodes"
+    schedule.refresh(T0)
+    assert [lead for _, lead in leads(schedule)] == [0] + [15] * (len(leads(schedule)) - 1)
+    contiguous(schedule)
+
+
+def test_no_ident_within_a_single_show(tmp_path):
+    schedule, _ = with_ident(tmp_path, {"A": 3}, block_size=2)
+    schedule.prepare(T0)
+    assert not any(lead for _, lead in leads(schedule))
+
+
+def test_an_existing_schedule_follows_the_ident(tmp_path):
+    schedule, _ = with_ident(tmp_path, {"A": 4, "B": 4}, None, block_size=2, hours_ahead=2)
+    schedule.prepare(T0)
+    assert not any(lead for _, lead in leads(schedule))
+    schedule.ident_seconds = 15
+    schedule.refresh(T0)
+    assert [name for name, lead in leads(schedule) if lead] == ["B1", "A3"]
+    contiguous(schedule)
+    schedule.ident_seconds = None                                   # after a restart, before the file is read
+    schedule.refresh(T0)
+    assert [name for name, lead in leads(schedule) if lead] == ["B1", "A3"]
+    schedule.ident_seconds = 0
+    schedule.refresh(T0)
+    assert not any(lead for _, lead in leads(schedule))
+    contiguous(schedule)
+
+
+def test_an_ident_that_cannot_be_played(tmp_path):
+    schedule, _ = with_ident(tmp_path, {"A": 4, "B": 4}, block_size=2, hours_ahead=2)
+    schedule.prepare(T0)
+    item = schedule.at(T0 + 2405)
+    assert item.lead == 15
+    schedule.end_ident(item, item.start + 5)
+    changed = schedule.get(item.id)
+    assert (changed.start, changed.duration, changed.lead) == (item.start, 1205, 5)
+    contiguous(schedule)
+
+
+def test_a_database_from_before_the_ident(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        "CREATE TABLE schedule (id INTEGER PRIMARY KEY, channel TEXT NOT NULL, start REAL NOT NULL,"
+        " duration REAL NOT NULL, episode_id INTEGER NOT NULL, state_after TEXT NOT NULL);"
+        "INSERT INTO schedule VALUES(1,'c',5,10,1,'{}')")
+    old.close()
+    for _ in range(2):
+        db = Database(path)
+        assert db.one("SELECT lead FROM schedule")["lead"] == 0
+        db.close()

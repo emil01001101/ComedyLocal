@@ -86,6 +86,7 @@ class Item:
     start: float
     duration: float
     episode: Episode
+    lead: float = 0            # the ident comes first and takes this much of the duration
 
     @property
     def end(self) -> float:
@@ -151,7 +152,7 @@ class Rotation:
 
 
 _ITEM_SQL = """
-SELECT s.id, s.start, s.duration, s.episode_id, e.path, e.series, e.season, e.episode, e.title,
+SELECT s.id, s.start, s.duration, s.lead, s.episode_id, e.path, e.series, e.season, e.episode, e.title,
        e.sort_key, e.media, e.status, e.duration AS file_duration
 FROM schedule s JOIN episodes e ON e.id = s.episode_id
 """
@@ -164,6 +165,7 @@ class Schedule:
         self.config = config
         self.db = db
         self.channel = channel
+        self.ident_seconds: float | None = None      # None: not known yet
 
     # --- generation ---
 
@@ -209,6 +211,12 @@ class Schedule:
         """Whole number of frames, so that episodes join exactly."""
         fps = self.config.video.fps
         return max(1, math.floor(seconds * fps + 1e-6)) / fps
+
+    def _lead(self, previous: str | None, show: str) -> float:
+        """Seconds of ident before an episode of ``show`` that follows one of ``previous``."""
+        if not self.ident_seconds or previous is None:
+            return 0
+        return self.ident_seconds if previous != show or self.config.ident.between == "episodes" else 0
 
     def _settings_signature(self) -> str:
         options, library = self.config.schedule, self.config.library
@@ -284,12 +292,14 @@ class Schedule:
         added = 0
         with self.db.transaction():
             while start < horizon:
+                previous = state.get("current")
                 episode, state = rotation.step(state)
-                duration = self._airtime(episode.duration)
+                lead = self._lead(previous, episode.series)
+                duration = lead + self._airtime(episode.duration)
                 self.db.execute(
-                    "INSERT INTO schedule(channel, start, duration, episode_id, state_after)"
-                    " VALUES(?,?,?,?,?)",
-                    self.channel, start, duration, episode.id, json.dumps(state),
+                    "INSERT INTO schedule(channel, start, duration, lead, episode_id, state_after)"
+                    " VALUES(?,?,?,?,?,?)",
+                    self.channel, start, duration, lead, episode.id, json.dumps(state),
                 )
                 start += duration
                 added += 1
@@ -304,7 +314,7 @@ class Schedule:
 
     def _items(self, where: str, *args) -> list[Item]:
         return [
-            Item(row["id"], row["start"], row["duration"], Episode.from_row(row))
+            Item(row["id"], row["start"], row["duration"], Episode.from_row(row), row["lead"])
             for row in self.db.query(f"{_ITEM_SQL} WHERE s.channel=? AND {where}", self.channel, *args)
         ]
 
@@ -338,9 +348,10 @@ class Schedule:
             cursor += item.duration
 
     def refresh(self, now: float) -> None:
-        """After a library scan: follow changed durations, plan again without vanished files, top up."""
+        """After a library scan: follow changed durations and idents, plan again without vanished files, top up."""
         with self.db.transaction():
             current = self.at(now)
+            previous = current.episode.series if current else None
             for item in self.upcoming(current.start if current else now - 0.002, 1_000_000):
                 if item.episode.status != "ok":
                     # Everything from here on is planned again, not just taken out: otherwise the
@@ -348,9 +359,11 @@ class Schedule:
                     self._forget_from(item)
                     log.warning("Scheduled episodes are gone; the programme was planned again without them")
                     break
-                duration = self._airtime(item.episode.duration)
-                if abs(duration - item.duration) > 0.001:
-                    self.db.execute("UPDATE schedule SET duration=? WHERE id=?", duration, item.id)
+                lead = item.lead if self.ident_seconds is None else self._lead(previous, item.episode.series)
+                duration = lead + self._airtime(item.episode.duration)
+                if abs(duration - item.duration) > 0.001 or abs(lead - item.lead) > 0.001:
+                    self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?", duration, lead, item.id)
+                previous = item.episode.series
             self._retime(now)
         self.extend(now)
 
@@ -378,6 +391,14 @@ class Schedule:
                 self.db.execute("UPDATE schedule SET start=? WHERE id=?", cursor, following.id)
                 cursor += following.duration
         self.extend(now)
+
+    def end_ident(self, item: Item, moment: float) -> None:
+        """The ident before ``item`` ends at ``moment`` (it cannot be played); the rest moves up."""
+        lead = min(item.lead, max(0.0, moment - item.start))
+        with self.db.transaction():
+            self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?",
+                            item.duration - item.lead + lead, lead, item.id)
+            self._retime(item.start)
 
     def shift(self, since: float, delta: float) -> None:
         """Move everything not finished at ``since`` later by ``delta`` ("pause" mode)."""

@@ -76,6 +76,13 @@ class BannerConfig:
 
 
 @dataclass
+class IdentConfig:
+    enabled: bool = True
+    file: str = "assets/ident.mp4"
+    between: str = "shows"
+
+
+@dataclass
 class GuideConfig:
     channel: bool = True
     name: str = ""
@@ -106,7 +113,7 @@ class AudioConfig:
 class SubtitleConfig:
     languages: list[str] = field(default_factory=lambda: ["ron", "eng"])
     untagged_language: str = "ron"
-    default: str = "ron"
+    default: str = "none"
     burn: str = "none"
     font_size_percent: float = 5.0
     font: str = ""
@@ -127,6 +134,7 @@ class Config:
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     logo: LogoConfig = field(default_factory=LogoConfig)
     banner: BannerConfig = field(default_factory=BannerConfig)
+    ident: IdentConfig = field(default_factory=IdentConfig)
     guide: GuideConfig = field(default_factory=GuideConfig)
     video: VideoConfig = field(default_factory=VideoConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
@@ -295,6 +303,8 @@ def validate(config: Config, errors: list[str]) -> None:
         between("[banner] every_minutes", config.banner.every_minutes, 1, 1440)
     if config.banner.before_end:                          # 0 = not at the end
         between("[banner] before_end", config.banner.before_end, 5, 1800)
+
+    one_of("[ident] between", config.ident.between, ("shows", "episodes"))
 
     between("[guide] hours", config.guide.hours, 1, 24)
 

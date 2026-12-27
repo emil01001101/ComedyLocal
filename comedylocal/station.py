@@ -80,6 +80,8 @@ class Station:
     async def _scan_once(self) -> None:
         before = self.library.last_result
         try:
+            for channel in self.channels.values():
+                await channel.load_ident()
             result = await self.library.scan()
             if before and result.total != before.total:
                 difference = result.total - before.total

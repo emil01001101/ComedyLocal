@@ -12,6 +12,7 @@ from ..banner import Banner, windows
 from ..config import Config
 from ..db import Database
 from ..ffmpeg import Encoder, Tools, choose_encoder, spawn, terminate
+from ..ident import Ident
 from ..journal import Journal
 from ..library import Library, long_path
 from ..logo import Logo
@@ -47,6 +48,7 @@ class Channel(Live):
         self.schedule = Schedule(config, db, self.id)
         self.preparer = prepare.Preparer(config, tools)
         self.logo, self.banner = Logo(config), Banner(config)
+        self.ident = Ident(config, tools)
         self.splicer.guide = Guide(self.schedule, config.audio.languages[0]).packets
 
         self.starts = 0                                      # FFmpeg processes started so far
@@ -98,6 +100,11 @@ class Channel(Live):
             self.db.set_state(self.id, "paused_at", None)
         self.db.set_state(self.id, "watched_until", None)
         self.schedule.prepare(self.settled_until())
+
+    async def load_ident(self) -> None:
+        """The schedule follows at its next refresh."""
+        await self.ident.load()
+        self.schedule.ident_seconds = self.ident.seconds
 
     def refresh(self) -> None:
         """After a library scan, and from time to time."""
@@ -153,7 +160,7 @@ class Channel(Live):
         item, announced = self._announced
         times = windows(self.config, item)
         following = self.schedule.upcoming(item.start, 1)
-        wrong = bool(times and following) and self.head < item.start + times[-1][1] and (
+        wrong = bool(times and following) and self.head < item.start + item.lead + times[-1][1] and (
             following[0].episode.id != announced)
         if (wrong or self._drawn != self._picture_settings()) and item.end - self.head > 5:
             self._interrupt("restart")
@@ -253,7 +260,8 @@ class Channel(Live):
                     self.schedule.refresh(self.head)
                     continue
 
-                problem = await self._air(item, source)
+                ident = self.head - item.start < item.lead - 0.5 / self.config.video.fps
+                problem = await self._air(item, source, ident)
                 reason = self._interrupted()
                 if reason == "restart":
                     continue
@@ -264,6 +272,10 @@ class Channel(Live):
                 if problem is None:
                     failures = 0
                     self.schedule.extend(self.head)
+                    continue
+                if ident:
+                    log.warning("%s: the ident cannot be played, moving on: %s", self.id, problem)
+                    self.schedule.end_ident(item, self.head)
                     continue
                 failures = failures + 1 if failed_item == item.id else 1
                 failed_item = item.id
@@ -285,36 +297,48 @@ class Channel(Live):
                 log.exception("%s: unexpected error, trying again", self.id)
                 await asyncio.sleep(2)
 
-    async def _air(self, item: Item, source: Path) -> str | None:
-        """Send (the rest of) one episode; returns what went wrong, if anything."""
+    async def _air(self, item: Item, source: Path, ident: bool) -> str | None:
+        """Send (the rest of) one episode, or of the ident before it; returns what went wrong, if anything."""
         start = self.head
         position = max(0.0, round((start - item.start) * self.config.video.fps) / self.config.video.fps)
-        remaining = item.duration - position
+        end, remaining = item.end, item.duration - position
+        if ident:
+            end, remaining = item.start + item.lead, item.lead - position
+        elif item.lead:
+            position = max(0.0, position - item.lead)
         if remaining < 1.5 / self.config.video.fps:
-            self.head = item.end + 0.001
+            self.head = end + 0.001
             return None
         if self._reason == "restart":                    # everything is read afresh below anyway
             self._interrupted()
         if self._level and not position and time.monotonic() >= self._retry_at:
             self._raise_quality()
         config, encoder, _ = self.quality()
-        episode = item.episode
+        episode, media, name = item.episode, item.episode.media, item.episode.path
+        if ident:
+            await self.load_ident()                      # it may have been replaced
+            if not self.ident.seconds:
+                return "no usable file"
+            source, media, name = self.ident.path, self.ident.media, "ident"
         preparation = self.preparer.start(episode)
         following = self.schedule.upcoming(item.start, 2)
         for later in following:
             self.preparer.start(later.episode)
         self._drawn = self._picture_settings()
-        self._announced = (item, following[0].episode.id) if following else None
-        burn = await self._burn(episode, position, preparation)
-        logo = await asyncio.to_thread(self.logo.overlay, config.video)
-        banner = await asyncio.to_thread(
-            self.banner.overlay, item, following[0].episode, position, config, logo) if following else None
+        self._announced = (item, following[0].episode.id) if following and not ident else None
+        burn = logo = banner = None
+        if not ident:                                    # the ident is shown as it is
+            burn = await self._burn(episode, position, preparation)
+            logo = await asyncio.to_thread(self.logo.overlay, config.video)
+            if following:
+                banner = await asyncio.to_thread(
+                    self.banner.overlay, item, following[0].episode, position, config, logo)
         burst = self.config.ffmpeg.buffer_seconds + self.clock() - start
         args = command.build(
-            config, self.tools, encoder, source, episode.media,
+            config, self.tools, encoder, source, media,
             position, remaining, burst, logo, burn, banner,
         )
-        log.info("%s: %s from %.1f s", self.id, episode.path, position)
+        log.info("%s: %s from %.1f s", self.id, name, position)
         self.on_air = item
         process = await spawn(
             args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -330,7 +354,7 @@ class Channel(Live):
         pace: quality.Pace | None = quality.Pace(config.ffmpeg.buffer_seconds)
         problem = None
         try:
-            attached = False
+            attached = ident                             # which has no subtitles
             while True:
                 if not attached and preparation.done():
                     self.splicer.attach(preparation.result())
@@ -364,13 +388,13 @@ class Channel(Live):
             self.head = self._wall_after(run)
         if self._reason or problem:
             return problem
-        missing = item.end - self.head
+        missing = end - self.head
         details = "; ".join(errors) or "no message"
         if process.returncode and missing > 0.5:
             return f"exit code {process.returncode}: {details}"
         if missing > 2:
             return f"the file ended {missing:.0f} s too early: {details}"
-        self.head = item.end
+        self.head = end
         return None
 
     def _wall_after(self, run: Run) -> float:

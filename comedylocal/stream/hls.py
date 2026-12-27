@@ -130,10 +130,12 @@ class Packager:
             )
         for language in self.layout.subtitles:
             chosen = "YES" if language == default_subtitle else "NO"
+            # Otherwise players may turn them on by themselves, by the language of the device.
+            automatic = "NO" if default_subtitle == "none" else "YES"
             lines.append(
                 f'#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="{languages.display_name(language)}",'
                 f'LANGUAGE="{languages.two_letter(language)}",DEFAULT={chosen},'
-                f'AUTOSELECT=YES,FORCED=NO,URI="{prefix}/subs-{language}.m3u8?s={token}"'
+                f'AUTOSELECT={automatic},FORCED=NO,URI="{prefix}/subs-{language}.m3u8?s={token}"'
             )
         rate = video.bitrate_kbps * 1250 + 300_000
         subtitles = ',SUBTITLES="subs"' if self.layout.subtitles else ""
