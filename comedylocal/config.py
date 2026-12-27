@@ -60,9 +60,9 @@ class ScheduleConfig:
 class LogoConfig:
     enabled: bool = True
     file: str = "assets/logo.png"
-    corner: str = "top-right"
-    size_percent: float = 11.0
-    opacity: float = 0.7
+    corner: str = "top-left"
+    size_percent: float = 7.0
+    opacity: float = 0.35
     margin: int = 48
 
 

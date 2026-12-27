@@ -62,7 +62,12 @@ def long_path(path: Path) -> Path:
 def locate(folders: list[Path], relative: str) -> Path:
     """An episode is known by its path inside the media folder, whichever holds it: a show can
     be moved to another disk. If several do, the first one counts."""
-    files = [folder / PurePosixPath(relative) for folder in folders]
+    path = PurePosixPath(relative)
+    files = []
+    for folder in folders:
+        files.append(folder / path)
+        if folder.name == path.parts[0]:             # perhaps the folder of this very show
+            files.append(folder.parent / path)
     if len(files) > 1:
         for file in files:
             if long_path(file).is_file():
@@ -130,7 +135,14 @@ def walk(media_dirs: list[Path], include_specials: bool, quiet: bool = False) ->
 def _walk(folder_of_shows: Path, include_specials: bool, quiet: bool) -> list[Found]:
     found: list[Found] = []
     media_dir = long_path(folder_of_shows)
-    shows = [e for e in os.scandir(media_dir) if e.is_dir() and not e.name.startswith((".", "$", "@"))]
+    entries = list(os.scandir(media_dir))
+    shows = [e for e in entries if e.is_dir() and not e.name.startswith((".", "$", "@"))]
+    if folder_of_shows.name and naming.is_show_folder(
+        folder_of_shows.name, [e.name for e in shows], [e.name for e in entries if not e.is_dir()]
+    ):
+        # The folder of a single show was listed: read it as if its parent were, with no other show.
+        shows = [media_dir]
+        folder_of_shows, media_dir = folder_of_shows.parent, media_dir.parent
     for show in sorted(shows, key=lambda e: naming.natural_key(e.name)):
         listing: dict[Path, list[os.DirEntry]] = {}
 
@@ -138,7 +150,7 @@ def _walk(folder_of_shows: Path, include_specials: bool, quiet: bool) -> list[Fo
             log.log(logging.DEBUG if quiet else logging.WARNING,
                     "Cannot read a folder of %s: %s", show.name, exc.strerror)
 
-        for folder, subfolders, files in os.walk(show.path, onerror=failed):
+        for folder, subfolders, files in os.walk(os.fspath(show), onerror=failed):
             subfolders[:] = sorted(
                 d for d in subfolders if not d.startswith((".", "@")) and not naming.is_extra_folder(d)
             )

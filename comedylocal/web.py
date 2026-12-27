@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
-from . import __version__, guide, languages, naming
+from . import __version__, enigma2, guide, languages, naming
 from .config import ConfigError
 from .schedule import Item, number_text
 from .station import Station
@@ -178,6 +178,16 @@ def create_app(station: Station) -> FastAPI:
         if file is None:
             raise HTTPException(404, "There is no logo")
         return FileResponse(file, media_type="image/png", headers=NO_CACHE)
+
+    # --- for Enigma2 receivers ---
+
+    @app.api_route("/enigma2.sh", methods=READ)
+    def enigma2_installer(request: Request) -> Response:
+        return PlainTextResponse(enigma2.installer(station.streams.values(), base_url(request)), headers=NO_CACHE)
+
+    @app.api_route("/enigma2/epg.json", methods=READ)
+    def enigma2_programme(request: Request) -> Response:
+        return JSONResponse(enigma2.programme(station.streams.values(), base_url(request)), headers=NO_CACHE)
 
     # --- MPEG-TS ---
 

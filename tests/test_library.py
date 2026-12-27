@@ -182,3 +182,43 @@ def test_a_file_that_could_not_be_read_once_is_tried_again(tmp_path, tools, monk
     assert caplog.text.count("Skipping a broken file") == 1          # not again at every scan
     result = asyncio.run(library.scan())
     assert (result.total, result.broken) == (1, 0)
+
+
+@pytest.mark.parametrize("name, subfolders, files, expected", [
+    ("Example Show", ["Season 1", "Season 2", "Extras"], [], True),
+    ("Sample Show S01-09 WEB hevc-grp", ["Sample Show.S01.1080p.WEB", "Sample Show.S02.1080p.WEB"], [], True),
+    ("ONE AND A HALF EXAMPLES", ["One and a Half Examples - Season 1", "Subs"], [], True),
+    ("Mr. Demo", [], ["Mr.Demo.S01E01.mkv"], True),
+    ("Seriale", ["Example Show", "Sample Show S01-09 WEB hevc-grp"], [], False),
+    ("Seriale", ["Example Show S01", "Example Show S02"], [], False),
+    ("Seriale", ["Example Show", "Sample Show"], ["Loose.S01E01.mkv"], False),
+    ("Seriale", [], [], False),
+])
+def test_show_folders_are_recognised(name, subfolders, files, expected):
+    assert naming.is_show_folder(name, subfolders, files) is expected
+
+
+def test_the_folder_of_one_show_can_be_listed(tmp_path, tools):
+    old, more = tmp_path / "old", tmp_path / "more"
+    make_clip(old / "Example Show/Season 1/Episode 01.mkv", 1.5)
+    make_clip(old / "Example Show/Season 2/Episode 01.mkv", 1.5)
+    make_clip(old / "Sample Show/Sample Show.S01.WEB/Sample Show.S01E01.mkv", 1.5)
+    make_clip(old / "Not listed/Season 1/Episode 01.mkv", 1.5)
+    make_clip(more / "Example Show/Season 3/Episode 01.mkv", 1.5)
+    db = Database(":memory:")
+
+    def scan(*folders):
+        config = make_config(tmp_path, library={"media_dirs": [str(f) for f in folders]})
+        library = Library(config, db, tools)
+        result = asyncio.run(library.scan())
+        rows = db.query("SELECT path, series FROM episodes WHERE status='ok' ORDER BY path")
+        for row in rows:
+            assert library.path_of(row["path"]).is_file()
+        return result, [row["path"] for row in rows], {row["series"] for row in rows}
+
+    result, paths, shows = scan(old / "Example Show", old / "Sample Show", more)
+    assert shows == {"Example Show", "Sample Show"} and result.series == 2
+    assert paths == [f"Example Show/Season {n}/Episode 01.mkv" for n in (1, 2, 3)] + [
+        "Sample Show/Sample Show.S01.WEB/Sample Show.S01E01.mkv"]
+    result, paths, shows = scan(old, more)                   # its parent instead: nothing is new
+    assert result.probed == 1 and shows == {"Example Show", "Sample Show", "Not listed"}

@@ -95,7 +95,8 @@ media_dirs = [
 
 All of them feed the same channel. The seasons of a show can be spread over several folders, as long as
 the show's own folder has the same name everywhere. If a file with the same path is in two of them, the
-first one counts. A listed folder must not be inside another one. Restart the server after changing the
+first one counts. You can also list the folder of a single show (`'/media/disk1/Series/Example Show'`): it is
+recognised by its seasons or episodes. A listed folder must not be inside another one. Restart the server after changing the
 list; the guide is then planned again, and the shows of an added folder take their turn in the order of shows.
 
 Your files are only ever read, never changed.
@@ -204,6 +205,7 @@ The link is `http://SERVER-ADDRESS:8383/playlist.m3u`, for example
 | `/playlist.m3u?format=hls` | The same list with HLS, for players that prefer it |
 | `/epg.xml` | Programme guide (XMLTV) |
 | `/logo.png` | Channel logo |
+| `/enigma2.sh` | Installer for Enigma2 receivers (Zgemma and others, with OpenATV) |
 | `/live/comedylocal.ts` | The channel as MPEG-TS |
 | `/live/comedylocal.m3u8` | The channel as HLS |
 | `/live/comedylocal-guide.ts`, `.m3u8` | *ComedyLocal Guide*, the channel that shows the programme |
@@ -221,6 +223,29 @@ playlist; if it is not, add `…/epg.xml` under *Settings → EPG*.
 
 Menu names differ a little between versions of these players.
 
+### Zgemma and other receivers with OpenATV (Enigma2)
+
+Connect to the receiver over SSH or Telnet (user `root`; its address is in the receiver's network
+menu) and run this one command there, with the address of your ComedyLocal server:
+
+```sh
+wget -qO- http://SERVER-ADDRESS:8383/enigma2.sh | sh
+```
+
+The receiver's screen restarts, and the channel list *ComedyLocal* appears among the others (the
+bouquets). The channels play like any other: audio and subtitle tracks are chosen with the usual
+buttons.
+
+- **Now and next** come with the stream.
+- **The guide** for the next two days is fetched by a small plugin, about half a minute after a start
+  and then every half hour. *EPG Import* is not needed. The receiver's clock must be right.
+- If the server's address changes, run the command again. Give the server a fixed address in the router.
+- It refuses to run while the receiver records. Your other lists and settings stay as they are.
+- To remove everything: `wget -qO- http://SERVER-ADDRESS:8383/enigma2.sh | sh -s remove`
+
+This was written from the source code of OpenATV and tried on a simulated receiver, not yet on a
+real one.
+
 ### See what comes next on the TV
 
 There are three ways, and all of them are on by default:
@@ -228,7 +253,7 @@ There are three ways, and all of them are on by default:
 | Way | Where it works |
 | --- | --- |
 | **The channel *ComedyLocal Guide***, right after the main one in the list | On anything that plays the channel. It shows the next six hours on the screen, turning the page every 12 seconds. |
-| **The player's own guide**, from `/epg.xml` | Kodi, TiviMate and other IPTV apps that read XMLTV. Two to three days ahead. |
+| **The player's own guide**, from `/epg.xml` | Kodi, TiviMate and other IPTV apps that read XMLTV; OpenATV through its installer. Two to three days ahead. |
 | **The guide inside the MPEG-TS stream** (DVB EIT) | VLC, and televisions or boxes that read it, with their *Guide* or *Info* button. The next 24 hours, or 300 programmes. Many IPTV apps ignore it. HLS does not have it. |
 
 If your app has no guide button, or the guide stays empty, use the channel. It costs very little:
@@ -258,6 +283,9 @@ If your player cannot show DVB subtitles, use the HLS list (text subtitles) or s
 under `[subtitles]`. That draws them into the picture, **for everybody**.
 
 ## Replace the logo
+
+The logo is round, see-through, and in the top left corner. `opacity` under `[logo]` makes it fainter
+or stronger: `0.35` as delivered, `0` invisible, `1` solid.
 
 Replace `assets/logo.png` with your own PNG, ideally with a transparent background and at least
 400 pixels wide. The new logo is picked up at the next episode, and the guide and

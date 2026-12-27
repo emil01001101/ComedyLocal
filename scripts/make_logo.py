@@ -10,46 +10,39 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 FONT = ROOT / "comedylocal" / "fonts" / "DejaVuSans-Bold.ttf"
-SCALE = 4                       # drawn larger, then reduced: smooth edges
+SCALE, SIZE = 4, 480             # drawn larger, then reduced: smooth edges
 NIGHT, AMBER, WHITE = (24, 22, 48, 235), (255, 190, 46, 255), (255, 255, 255, 255)
 
 
 def main(target: Path) -> None:
-    height, pad = 200 * SCALE, 30 * SCALE
-    font = ImageFont.truetype(str(FONT), 84 * SCALE)
-    first, second = font.getlength("Comedy"), font.getlength("Local")
-    face = height - 2 * pad
-    width = round(pad + face + pad * 0.8 + first + second + pad * 1.3)
-    logo = Image.new("RGBA", (width, height), (255, 255, 255, 0))
+    side = SIZE * SCALE
+    logo = Image.new("RGBA", (side, side), (255, 255, 255, 0))
     draw = ImageDraw.Draw(logo)
 
-    # A dark plate with a light rim is readable on any scene.
-    draw.rounded_rectangle(
-        (0, 0, width - 1, height - 1), 52 * SCALE, fill=NIGHT, outline=(255, 255, 255, 215), width=5 * SCALE
-    )
+    def at(*numbers: float) -> tuple[float, ...]:
+        return tuple(number * SCALE for number in numbers)
+
+    # A dark disc with a light rim is readable on any scene.
+    draw.ellipse((0, 0, side - 1, side - 1), fill=NIGHT, outline=WHITE, width=14 * SCALE)
 
     # A laughing television: round screen corners, two antennas, a big smile.
-    left, top = pad, pad + 16 * SCALE
-    right, bottom = left + face, pad + face
-    middle = (left + right) / 2
-    for side in (-1, 1):
-        tip = (middle + side * 34 * SCALE, pad - 12 * SCALE)
-        draw.line((middle, top + 6 * SCALE, *tip), fill=AMBER, width=8 * SCALE)
-        draw.ellipse((tip[0] - 8 * SCALE, tip[1] - 8 * SCALE, tip[0] + 8 * SCALE, tip[1] + 8 * SCALE), fill=AMBER)
-    draw.rounded_rectangle((left, top, right, bottom), 30 * SCALE, fill=AMBER)
-    for side in (-1, 1):
-        eye = middle + side * 29 * SCALE
-        draw.arc((eye - 15 * SCALE, top + 26 * SCALE, eye + 15 * SCALE, top + 56 * SCALE), 180, 360,
-                 fill=NIGHT[:3], width=8 * SCALE)
-    draw.chord((middle - 42 * SCALE, top + 26 * SCALE, middle + 42 * SCALE, top + 104 * SCALE), 0, 180,
-               fill=NIGHT[:3])
+    middle = SIZE / 2
+    for way in (-1, 1):
+        tip = middle + way * 50
+        draw.line(at(middle, 110, tip, 58), fill=AMBER, width=14 * SCALE)
+        draw.ellipse(at(tip - 13, 45, tip + 13, 71), fill=AMBER)
+    draw.rounded_rectangle(at(middle - 118, 98, middle + 118, 292), 46 * SCALE, fill=AMBER)
+    for way in (-1, 1):
+        eye = middle + way * 48
+        draw.arc(at(eye - 26, 134, eye + 26, 186), 180, 360, fill=NIGHT[:3], width=14 * SCALE)
+    draw.chord(at(middle - 72, 126, middle + 72, 264), 0, 180, fill=NIGHT[:3])
 
-    x = right + pad * 0.8
-    draw.text((x, height / 2), "Comedy", font=font, fill=AMBER, anchor="lm")
-    draw.text((x + first, height / 2), "Local", font=font, fill=WHITE, anchor="lm")
+    for text, y, size, color in (("COMEDY", 335, 62, AMBER), ("LOCAL", 392, 50, WHITE)):
+        font = ImageFont.truetype(str(FONT), size * SCALE)
+        draw.text(at(middle, y), text, font=font, fill=color, anchor="mm")
     target.parent.mkdir(parents=True, exist_ok=True)
-    logo.resize((width // SCALE, height // SCALE), Image.Resampling.LANCZOS).save(target, optimize=True)
-    print(f"{target}: {width // SCALE}x{height // SCALE}")
+    logo.resize((SIZE, SIZE), Image.Resampling.LANCZOS).save(target, optimize=True)
+    print(f"{target}: {SIZE}x{SIZE}")
 
 
 if __name__ == "__main__":

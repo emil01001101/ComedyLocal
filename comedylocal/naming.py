@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ _SXXEYY = re.compile(r"(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)", re.I)
 _NXNN = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![0-9a-z])", re.I)
 _EPISODE = re.compile(r"(?<![a-z])(?:episode|episod|episodul|ep|e)[ ._-]*(\d{1,4})(?!\d)", re.I)
 _SEASON_FOLDER = re.compile(r"^(?:season|sezon|sezonul|series|s)[ ._-]*(\d{1,3})(?!\d)", re.I)
+_SEASON_IN_NAME = re.compile(r"(?<![a-z0-9])(?:s|season[ ._-]*|sezon(?:ul)?[ ._-]*)\d{1,2}(?!\d)", re.I)
 _SPECIALS_FOLDER = re.compile(r"^specials?$", re.I)
 # "S01E01E02", "S01E01-02", but not the title in "S03E07 99 Problems".
 _MULTI_EPISODE = re.compile(r"^(?:(?:[ ._-]*e|-)\d{2,3}(?!\d))*", re.I)
@@ -63,6 +65,31 @@ def show_key(name: str) -> str:
     """For comparing the names of shows: a folder may end in a space, and macOS and
     Windows write letters with diacritics in different ways."""
     return unicodedata.normalize("NFC", name).strip().casefold()
+
+
+def is_show_folder(name: str, subfolders: list[str], files: list[str]) -> bool:
+    """Is this the folder of one show, rather than a folder of shows? It is if what it holds is
+    mostly seasons: 'Season 1', or 'Example.Show.S01.1080p' inside 'Example Show'; or only episodes."""
+    def words(text: str) -> str:
+        return " ".join(re.findall(r"[^\W_]+", show_key(text)))
+
+    seasons = others = 0
+    for folder in subfolders:
+        plain = folder.strip()
+        if is_extra_folder(plain) or plain.casefold() in SUBTITLE_FOLDERS:
+            continue
+        match = _SEASON_IN_NAME.search(plain)
+        prefix = words(plain[:match.start()]) if match else ""
+        if (_SEASON_FOLDER.match(plain) or _SPECIALS_FOLDER.match(plain)
+                or prefix and f"{words(name)} ".startswith(f"{prefix} ")):
+            seasons += 1
+        else:
+            others += 1
+    episodes = any(
+        os.path.splitext(f)[1].lower() in VIDEO_EXTENSIONS and (_SXXEYY.search(f) or _NXNN.search(f))
+        for f in files if not f.startswith(".")
+    )
+    return seasons + episodes > others
 
 
 def is_extra_folder(name: str) -> bool:
