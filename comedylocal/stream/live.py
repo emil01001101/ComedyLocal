@@ -131,8 +131,8 @@ class Live:
             self._hls_viewers[token] = time.monotonic()
 
     def _somebody_watches(self) -> None:
-        self._note_viewers()
         if self._task is None and not self._closing and not self._stopping:
+            self._note_viewers()
             self._starting()
             self.state = "starting"
             self._task = asyncio.create_task(self._produce())
@@ -157,8 +157,13 @@ class Live:
                     while len(self._hls_expired) > 1000:
                         self._hls_expired.popitem(last=False)
                     log.info("%s: an HLS viewer left (viewers: %d)", self.id, self.viewer_count)
-            if self.viewer_count:
+            if self.viewers:
                 self._note_viewers()
+            elif self._hls_viewers:
+                # Counted from what they last fetched, not from when they were given up on.
+                seen = max(self._hls_viewers.values())
+                if seen > self._last_viewer:
+                    self._last_viewer, self._last_viewer_wall = seen, self.clock() - (now - seen)
             self._still_watched(now)
             if not self.viewer_count and now - self._last_viewer >= self.idle_timeout:
                 log.info("%s: nobody is watching, stopping FFmpeg", self.id)

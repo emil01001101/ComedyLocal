@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 
 from . import __version__, enigma2, guide, languages, naming
 from .config import ConfigError
-from .schedule import Item, number_text
+from .schedule import Item, number_text, real_title
 from .station import Station
 from .stream.channel import Channel
 from .stream.live import Live, Viewer
@@ -131,8 +131,8 @@ def describe(channel: Channel, item: Item | None) -> dict | None:
         return [{"code": code, "name": languages.display_name(code)} for code in codes]
 
     return {
-        "show": episode.series, "season": episode.season, "episode": episode.number,
-        "number": number_text(episode), "title": episode.title,
+        "show": episode.show, "season": episode.season, "episode": episode.number,
+        "number": number_text(episode), "title": real_title(episode.title, episode.number),
         "start": round(item.start + delay, 3), "end": round(item.end + delay, 3),
         "audio": names(episode.media.get("audio", []), audio.untagged_language),
         "subtitles": names(
@@ -306,7 +306,8 @@ def create_app(station: Station) -> FastAPI:
         return JSONResponse({
             "events": station.journal.latest(),
             "broken": [
-                {"show": row["series"], "season": row["season"], "episode": row["episode"], "title": row["title"]}
+                {"show": naming.show_title(row["series"]), "season": row["season"], "episode": row["episode"],
+                 "title": real_title(row["title"], row["episode"])}
                 for row in station.library.problems()
             ],
         }, headers=NO_CACHE)

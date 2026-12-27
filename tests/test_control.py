@@ -133,21 +133,21 @@ def _item(duration=1200.0, number=2, title="Second"):
 
 def test_banner_times():
     config = Config()
-    quarter = 900.0
 
     def at(start, duration):
         return windows(config, Item(1, start, duration, _item().episode))
-    assert at(quarter * 4, 1200) == [(0, 10), (900, 910)]           # by the clock, not from the beginning
-    assert at(quarter * 4 + 600, 2700) == [(300, 310), (1200, 1210), (2100, 2110)]
-    assert at(quarter * 4 + 60, 600) == []                          # no quarter of an hour in it
-    assert at(quarter * 4 + 600, 304) == [(294, 304)]               # complete before the episode ends
-    assert at(quarter * 4, 5) == []
+    for start in (3600, 3660, 4200):                                # whatever the clock says
+        assert at(start, 1200) == [(900, 910)]
+    assert at(3600, 2700) == [(900, 910), (1800, 1810)]
+    assert at(3600, 900) == []                                      # too short for it
+    assert at(3600, 904) == [(894, 904)]                            # complete before the episode ends
+    assert at(3600, 5) == []
     config.banner.before_end = 120
-    assert at(quarter * 4, 1200) == [(0, 10), (900, 910), (1080, 1090)]
+    assert at(3600, 1200) == [(900, 910), (1080, 1090)]
     config.banner.every_minutes = 0
-    assert at(quarter * 4, 1200) == [(1080, 1090)]
+    assert at(3600, 1200) == [(1080, 1090)]
     config.banner.enabled = False
-    assert at(quarter * 4, 1200) == []
+    assert at(3600, 1200) == []
 
 
 def test_banner_is_beside_the_logo(tmp_path):
@@ -159,7 +159,7 @@ def test_banner_is_beside_the_logo(tmp_path):
         with Image.open(overlay.file) as picture:
             return picture.width
     overlay = banner.overlay(item, following, 0, config, logo)
-    assert overlay.visible == ((0, 10), (900, 910))
+    assert overlay.visible == ((900, 910),)
     assert overlay.y == logo.y and 0 < overlay.x - (logo.x + width(logo)) < 15
     assert banner.overlay(item, following, 905, config, logo).visible == ((0, 5),)
     assert banner.overlay(item, following, 910, config, logo) is None

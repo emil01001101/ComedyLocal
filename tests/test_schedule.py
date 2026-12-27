@@ -3,11 +3,19 @@ import json
 import pytest
 
 from comedylocal.db import Database
-from comedylocal.schedule import Rotation, Schedule
+from comedylocal.schedule import Episode, Rotation, Schedule
 from conftest import make_config
 
 T0 = 1_800_000_000.0
 HOUR = 3600
+
+
+def test_how_an_episode_is_shown():
+    def line(season, number, title):
+        return Episode(1, "x", "Sample Show S01-09 WEB", season, number, title, [], 60, {}, "ok").line
+    assert line(1, 3, "The First Day") == "Sample Show | S01E03 – The First Day"
+    assert line(1, 5, "Episode 5") == "Sample Show | S01E05"            # the file name has no title
+    assert line(None, None, "Reunion") == "Sample Show | Reunion"
 
 
 def add(db, series, count, duration=1200.0, first=1):

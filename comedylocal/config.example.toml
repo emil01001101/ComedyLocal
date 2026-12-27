@@ -37,7 +37,7 @@ group = "Comedy"
 # "pause" = the schedule freezes when the last viewer leaves and resumes from there.
 mode = "live"
 # Seconds to wait after the last viewer leaves before FFmpeg is stopped.
-idle_timeout = 30
+idle_timeout = 180
 
 [schedule]
 # Consecutive episodes of a show before moving on to the next show.
@@ -55,7 +55,7 @@ file = "assets/logo.png"
 # "top-left", "top-right", "bottom-right" or "bottom-left"
 corner = "top-left"
 # Logo width, as a percentage of the picture width.
-size_percent = 3.5
+size_percent = 8.0
 # 0.0 (invisible) - 1.0 (solid)
 opacity = 0.35
 # Distance from the picture edges, in pixels.
@@ -67,7 +67,8 @@ enabled = true
 text = "Up next"
 # How long it stays on the screen.
 seconds = 10
-# How often it appears, by the clock: 15 = at 20:00, 20:15, 20:30... 0 = not by the clock.
+# Minutes from the beginning of an episode until it appears; in long ones again after as many
+# minutes (15 = at minute 15, 30, 45...). Episodes shorter than this go without. 0 = never.
 every_minutes = 15
 # Also this many seconds before the end of every episode; 0 = not then.
 before_end = 0

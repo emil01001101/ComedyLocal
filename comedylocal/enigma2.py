@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Iterable
 
 from .guide_channel import GuideChannel
-from .schedule import number_text
 from .stream import ts
 from .stream.live import Live
 
@@ -54,10 +53,8 @@ def _events(channel: Live) -> list[tuple[int, int, str, str, str]]:
     present, delay = channel.present(), channel.delay()
     events = []
     for item in channel.schedule.between(present, float("inf")):
-        episode, number = item.episode, number_text(item.episode)
         start, end = round(item.start + delay), round(item.end + delay)
-        details = f"{number} - {episode.title}" if number and episode.title else ""
-        events.append((start, end - start, episode.series, episode.title or number or "", details))
+        events.append((start, end - start, item.episode.line, "", ""))
     return events
 
 

@@ -108,7 +108,7 @@ def test_now_next_and_the_coming_hours(hour):
     assert [present[6], following[6], present[7], following[7]] == [0, 1, 1, 1]
     now, after = events(present)[0], events(following)[0]
     assert (now["id"], now["status"], now["start"], now["duration"]) == (1, 4, moment - 600, 1500)
-    assert (now["name"], now["text"], now["language"]) == ("Comédie", "S01E01 Țara & 'ăsta'", b"ron")
+    assert (now["name"], now["text"], now["language"]) == ("Comédie | S01E01 – Țara & 'ăsta'", "", b"ron")
     assert (after["id"], after["status"], after["start"]) == (2, 1, moment + 900)
 
     listed = [event for section in found[0x50] for event in events(section)]

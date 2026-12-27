@@ -282,9 +282,16 @@ The channel always has the same tracks: audio *Romanian* and *English*, subtitle
 If your player cannot show DVB subtitles, use the HLS list (text subtitles) or set `burn = "ron"`
 under `[subtitles]`. That draws them into the picture, **for everybody**.
 
+### Names in the guide
+
+Every entry reads `Sample Show | S01E03 – The First Day`. The name of the show comes from its folder, without
+the seasons and release details: `Sample Show S01-09 WEB hevc-grp` becomes *Sample Show*, and `ONE AND A HALF EXAMPLES`
+becomes *One and a Half Examples*. If the name is still not right, rename the folder. The title comes from
+the file name; `Example.Show.S01E05.mkv` has none, so the guide shows `Example Show | S01E05`.
+
 ## Replace the logo
 
-The logo is round, see-through, and in the top left corner. `opacity` under `[logo]` makes it fainter
+The logo is long and low, see-through, and in the top left corner. `opacity` under `[logo]` makes it fainter
 or stronger: `0.35` as delivered, `0` invisible, `1` solid.
 
 Replace `assets/logo.png` with your own PNG, ideally with a transparent background and at least
@@ -319,13 +326,13 @@ The ones you are most likely to want:
 | `[library] exclude` | `[]` | Shows never to air |
 | `[library] watch_seconds` | `60` | How often to look for new files; `0` turns it off |
 | `[channel] mode` | `"live"` | `"pause"` freezes the channel while nobody is watching |
-| `[channel] idle_timeout` | `30` | Seconds before FFmpeg stops after the last viewer |
+| `[channel] idle_timeout` | `180` | Seconds without any viewer before FFmpeg stops |
 | `[schedule] block_size` | `4` | Consecutive episodes per show |
 | `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
 | `[video] adapt` | `true` | Lower the quality if the computer cannot keep up |
 | `[banner] enabled`, `text` | `true`, `"Up next"` | The announcement, the next show and episode, beside the logo |
-| `[banner] every_minutes`, `seconds` | `15`, `10` | How often it appears (by the clock: 20:00, 20:15...) and for how long |
+| `[banner] every_minutes`, `seconds` | `15`, `10` | Minutes from the beginning of an episode until it appears (in long ones again at 30, 45...), and seconds it stays |
 | `[banner] before_end` | `0` | Also this many seconds before the end of every episode (`0` = not then) |
 | `[guide] channel`, `hours` | `true`, `6` | The channel that shows the programme on the screen, and how far ahead (1 to 24 hours) |
 | `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `v4l2m2m` (Raspberry Pi 4), `cpu` |

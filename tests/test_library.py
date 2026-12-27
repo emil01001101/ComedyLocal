@@ -35,6 +35,18 @@ def test_episode_names(path, season, episode, title):
     assert (parsed.season, parsed.episode, parsed.title) == (season, episode, title)
 
 
+@pytest.mark.parametrize("folder, title", [
+    ("Sample Show S01-09 WEB hevc-grp", "Sample Show"), ("ONE AND A HALF EXAMPLES", "One and a Half Examples"), ("Example Show", "Example Show"),
+    ("One.and.a.Half.Examples.S01-S12.1080p.BluRay.x265-GRP", "One and a Half Examples"), ("Example Show (1994) Season 1-10", "Example Show"),
+    ("My Show (US)", "My Show (US)"), ("My_Show_Complete_Series_720p", "My Show"), ("T.E.S.T.S01", "T.E.S.T"),
+    ("Tales.of.T.E.S.T.E.R.S02.720p", "Tales of T.E.S.T.E.R"), ("[GRP] Demo [1080p]", "Demo"),
+    ("XYZ", "XYZ"), ("TV EXAMPLES", "TV Examples"), ("Season 1", "Season 1"), ("42", "42"), ("1080p", "1080p"),
+    ("Exemplul Meu Sezonul 3", "Exemplul Meu"), ("example show", "Example Show"), ("[x]", "[x]"), ("The Web", "The Web"),
+])
+def test_show_titles(folder, title):
+    assert naming.show_title(folder) == title
+
+
 def test_natural_order_for_unknown_names():
     names = ["Show/Part 10.mkv", "Show/Part 2.mkv", "Show/part 1.mkv", "Show/Bonus.mkv"]
     ordered = sorted(names, key=lambda n: naming.parse_episode(PurePosixPath(n)).sort_key)

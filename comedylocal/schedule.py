@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import random
+from collections import Counter
 from dataclasses import dataclass, field
 
 from . import naming
@@ -44,6 +45,21 @@ class Episode:
     media: dict
     status: str
 
+    @property
+    def show(self) -> str:
+        """The name for viewers; ``series`` is the folder, which identifies the show."""
+        return naming.show_title(self.series)
+
+    @property
+    def text(self) -> str:
+        """S01E03 – The First Day, or as much of it as is known."""
+        return " – ".join(part for part in (number_text(self), real_title(self.title, self.number)) if part)
+
+    @property
+    def line(self) -> str:
+        """Sample Show | S01E03 – The First Day"""
+        return " | ".join(part for part in (self.show, self.text) if part)
+
     @classmethod
     def from_row(cls, row) -> "Episode":
         return cls(
@@ -51,6 +67,11 @@ class Episode:
             row["title"], json.loads(row["sort_key"]), row["file_duration"],
             json.loads(row["media"]), row["status"],
         )
+
+
+def real_title(title: str, number: int | None) -> str:
+    """Empty for "Episode 3", which only stands for a title that the file name does not have."""
+    return "" if number is not None and title == f"Episode {number}" else title
 
 
 def number_text(episode: Episode) -> str:
@@ -170,8 +191,12 @@ class Schedule:
             f" WHERE status='ok'{specials} GROUP BY series"
         )
         excluded = {naming.show_key(name) for name in self.config.library.exclude}
+        titles = Counter(naming.show_title(row["series"]) for row in rows)
         return [
-            {"name": row["series"], "episodes": row["episodes"], "seconds": round(row["seconds"]),
+            # Two folders of the same show are told apart by their own names.
+            {"name": row["series"],
+             "title": title if titles[title := naming.show_title(row["series"])] == 1 else row["series"],
+             "episodes": row["episodes"], "seconds": round(row["seconds"]),
              "on_air": naming.show_key(row["series"]) not in excluded}
             for row in sorted(rows, key=lambda row: naming.natural_key(row["series"]))
         ]

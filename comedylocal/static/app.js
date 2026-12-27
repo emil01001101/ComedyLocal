@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const time = (seconds) => clock.format(new Date(seconds * 1000));
 
 let status = null;
@@ -73,12 +73,12 @@ function timedRow(seconds, label, content) {
   start.textContent = label;
   const name = document.createElement("span");
   name.textContent = content;
-  row.append(start, name);
+  row.append(start, " ", name); // the space is for copied text
   return row;
 }
 
 function programmeRow(item, current) {
-  const row = timedRow(item.start, time(item.start), [item.show, episodeText(item)].filter(Boolean).join(" · "));
+  const row = timedRow(item.start, time(item.start), [item.show, episodeText(item)].filter(Boolean).join(" | "));
   if (current) row.setAttribute("aria-current", "true");
   return row;
 }
@@ -120,7 +120,7 @@ async function keepFresh() {
 // --- the rest of the guide and the events: seldom different, so asked for less often ---
 
 const dayName = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
-const moment = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const moment = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 async function get(path) {
   const response = await fetch(path, { cache: "no-store" });
@@ -167,7 +167,7 @@ function showEvents({ events, broken }) {
     const pad = (value) => String(value).padStart(2, "0");
     const number = (item.season === null ? "" : `S${pad(item.season)}`) +
       (item.episode === null ? "" : `E${pad(item.episode)}`);
-    row.textContent = [item.show, number, item.title].filter(Boolean).join(" · ");
+    row.textContent = [item.show, episodeText({ number, title: item.title })].filter(Boolean).join(" | ");
     return row;
   }));
 }
@@ -229,21 +229,21 @@ function showRow(show) {
   amount.className = "quiet";
   amount.textContent = `${show.episodes} ${show.episodes === 1 ? "episode" : "episodes"}, ${duration(show.seconds)}`;
   const description = document.createElement("span");
-  description.append(`${show.name} `, amount);
+  description.append(`${show.title} `, amount);
   label.append(box, description);
   const buttons = [["Up", -1], ["Down", 1]].map(([name, step]) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "move";
     button.textContent = name;
-    button.setAttribute("aria-label", `${name}: ${show.name}`);
+    button.setAttribute("aria-label", `${name}: ${show.title}`);
     button.addEventListener("click", () => {
       const other = step < 0 ? row.previousElementSibling : row.nextElementSibling;
       if (!other) return;
       if (step < 0) other.before(row); else other.after(row);
       button.focus();
       edited = true;
-      say("saved", `${show.name} is now number ${[...$("shows").children].indexOf(row) + 1}`);
+      say("saved", `${show.title} is now number ${[...$("shows").children].indexOf(row) + 1}`);
     });
     return button;
   });

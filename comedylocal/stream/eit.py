@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from ..schedule import Item, Schedule, number_text
+from ..schedule import Item, Schedule
 from . import ts
 
 log = logging.getLogger(__name__)
@@ -75,9 +75,8 @@ class Guide:
 
     def _event(self, item: Item, status: int) -> bytes:
         start = round(item.start)
-        details = " ".join(part for part in (number_text(item.episode), item.episode.title) if part)
-        name, text = _text(item.episode.series, 100), _text(details, 140)
-        short = self.language.encode() + bytes((len(name),)) + name + bytes((len(text),)) + text
+        name = _text(item.episode.line, 240)         # all of it: receivers list only the names
+        short = self.language.encode() + bytes((len(name),)) + name + b"\0"
         # short event descriptor, then content descriptor: comedy
         descriptors = b"\x4d" + bytes((len(short),)) + short + b"\x54\x02\x14\x00"
         return (

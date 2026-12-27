@@ -401,7 +401,7 @@ class Channel(Live):
         return await asyncio.to_thread(trim)
 
 def _name(episode: Episode) -> str:
-    return " ".join(part for part in (episode.series, number_text(episode)) if part)
+    return " ".join(part for part in (episode.show, number_text(episode)) if part)
 
 
 async def _read_errors(stream: asyncio.StreamReader, last: deque[str]) -> None:

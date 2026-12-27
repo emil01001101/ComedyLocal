@@ -45,7 +45,7 @@ class ChannelConfig:
     name: str = "ComedyLocal"
     group: str = "Comedy"
     mode: str = "live"
-    idle_timeout: float = 30
+    idle_timeout: float = 180
 
 
 @dataclass
@@ -61,7 +61,7 @@ class LogoConfig:
     enabled: bool = True
     file: str = "assets/logo.png"
     corner: str = "top-left"
-    size_percent: float = 3.5
+    size_percent: float = 8.0
     opacity: float = 0.35
     margin: int = 48
 

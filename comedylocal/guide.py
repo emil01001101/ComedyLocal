@@ -63,11 +63,7 @@ def xmltv(channels: Iterable[Channel], base: str, guides: Iterable[GuideChannel]
             # While the channel is frozen ("pause" mode), times count from now.
             entry = add(root, "programme", start=stamp(item.start + delay), stop=stamp(item.end + delay),
                         channel=channel.id)
-            add(entry, "title", episode.series)
-            number = number_text(episode)
-            add(entry, "sub-title", episode.title or number)
-            if number:
-                add(entry, "desc", f"{number} - {episode.title}" if episode.title else number)
+            add(entry, "title", episode.line)          # all of it: many apps list only the titles
             add(entry, "category", "Comedy", lang="en")
             if channel.logo.file():
                 add(entry, "icon", src=f"{base}/logo.png")
@@ -75,7 +71,7 @@ def xmltv(channels: Iterable[Channel], base: str, guides: Iterable[GuideChannel]
                 season = episode.season - 1 if episode.season else ""
                 add(entry, "episode-num", f"{season}.{episode.number - 1 if episode.number else 0}.",
                     system="xmltv_ns")
-                add(entry, "episode-num", number, system="onscreen")
+                add(entry, "episode-num", number_text(episode), system="onscreen")
     for channel in guides:
         # Always the same thing, but without entries some apps hide a channel.
         hour = channel.clock() // 3600 - PAST_HOURS

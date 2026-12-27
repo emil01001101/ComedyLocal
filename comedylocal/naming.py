@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import unicodedata
@@ -44,6 +45,15 @@ _RELEASE_TAGS = re.compile(
     re.I,
 )
 
+# Where the name of a show ends in the name of its folder: "Sample Show S01-09 WEB", "Example Show (1994)".
+_AFTER_SHOW = re.compile(
+    r"[ ._\-\[(]+(?:s\d{1,2}(?!\d)|(?:seasons?|sezon(?:ul|ele)?)[ ._-]*\d|\d{1,2}x\d{2}(?!\d)|"
+    r"(?:the[ ._-]+)?complete[ ._-]+(?:series|seasons?|collection|box)(?![a-z])|\((?:19|20)\d\d\b).*$",
+    re.I,
+)
+_SMALL_WORDS = {"a", "an", "and", "at", "by", "de", "din", "for", "from", "in", "of", "on", "or", "the", "to", "with"}
+_ACRONYMS = {"CSI", "FBI", "II", "III", "IV", "NCIS", "NY", "SVU", "TV", "UK", "US", "USA"}
+
 SortKey = list  # JSON friendly: [season, 0 numbered / 1 not, episode, natural name, name]
 
 
@@ -65,6 +75,28 @@ def show_key(name: str) -> str:
     """For comparing the names of shows: a folder may end in a space, and macOS and
     Windows write letters with diacritics in different ways."""
     return unicodedata.normalize("NFC", name).strip().casefold()
+
+
+@functools.lru_cache(maxsize=4096)
+def show_title(folder: str) -> str:
+    """The name of a show for viewers: 'Sample Show' for the folder 'Sample Show S01-09 WEB hevc-grp'."""
+    text = re.sub(r"\[[^\]]*\]", " ", folder)
+    text = _RELEASE_TAGS.sub("", _AFTER_SHOW.sub("", text)).replace("_", " ")
+    if " " not in text.strip():
+        text = re.sub(r"(?<=\w\w)\.|\.(?=\w\w)", " ", text)            # but not in "T.E.S.T."
+    text = text.strip(" -_[]{}")
+    if text.count("(") != text.count(")"):                             # but not in "My Show (US)"
+        text = text.strip(" -_[](){}")
+    words = text.split()
+    text = " ".join(words)
+    if text.islower() or text.isupper() and len(words) > 1:           # one word may be "ABC" or "XYZ"
+        last = len(words) - 1
+        text = " ".join(
+            word if word in _ACRONYMS
+            else word.lower() if word.lower() in _SMALL_WORDS and 0 < index < last
+            else word[0].upper() + word[1:].lower()
+            for index, word in enumerate(words))
+    return text or folder.strip()
 
 
 def is_show_folder(name: str, subfolders: list[str], files: list[str]) -> bool:

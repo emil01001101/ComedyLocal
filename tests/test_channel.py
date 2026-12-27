@@ -294,6 +294,22 @@ def test_hls_viewer_expires_without_segment_requests(tools, tmp_path, clips, mon
     scenario(tools, tmp_path, clips, body)
 
 
+def test_idle_time_counts_from_the_last_thing_an_hls_viewer_fetched(tools, tmp_path, clips, monkeypatch):
+    monkeypatch.setattr(live_module, "HLS_TIMEOUT", 3)
+
+    async def body(station, channel):
+        token = channel.new_token()
+        assert channel.hls_open(token) and await channel.hls_ready(token, 15)
+        channel.hls_segment(token)
+        left = time.monotonic()
+        while channel.hls_open(token):                   # a paused player still asks for playlists
+            await asyncio.sleep(0.2)
+        assert channel.state == "running"                # not a viewer any more, but may come back
+        await until(lambda: channel.state == "stopped", 5)
+        assert 4 <= time.monotonic() - left < 5.5
+    scenario(tools, tmp_path, clips, body, channel={"idle_timeout": 4})
+
+
 def test_invented_hls_viewers_do_not_lock_out_real_ones(tools, tmp_path, clips, monkeypatch):
     monkeypatch.setattr(live_module, "MAX_HLS_VIEWERS", 5)
 

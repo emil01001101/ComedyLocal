@@ -97,7 +97,7 @@ def on_receiver(root, shell, script, base):
     assert events[0][0] <= time.time() < events[0][0] + events[0][1]
     assert all(a[0] + a[1] == b[0] for a, b in zip(events, events[1:]))
     assert events[-1][0] + events[-1][1] > time.time() + 40 * 3600
-    assert events[0][2] == "Țara & Râsul" and events[0][3] == "Ăla & 'ăsta'"
+    assert events[0][2] == "Țara & Râsul | S01E01 – Ăla & 'ăsta'"
 
     assert run("remove").returncode == 0
     assert (lists / "bouquets.tv").read_text() == f"{before}\n"

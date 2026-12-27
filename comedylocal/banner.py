@@ -1,22 +1,22 @@
-"""The "Up next" banner: shown for a moment every quarter of an hour, next to the logo."""
+"""The "Up next" banner: shown for a moment a quarter of an hour into every episode, next to the logo."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-import math
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 from .config import Config
-from .schedule import Episode, Item, number_text
+from .schedule import Episode, Item
 from .stream.command import Overlay
 from .subtitles.render import BUNDLED_FONT
 
 log = logging.getLogger(__name__)
 _LABEL, _TEXT, _BACKGROUND = (255, 194, 71, 255), (255, 255, 255, 255), (16, 15, 12, 205)
+_SIZES = 2.0, 3.2, 2.3     # of the label, the show and the episode: percentages of the picture height
 
 
 def windows(config: Config, item: Item) -> list[tuple[float, float]]:
@@ -27,11 +27,10 @@ def windows(config: Config, item: Item) -> list[tuple[float, float]]:
         return []
     begins = []
     if options.every_minutes:
-        # By the clock (at 20:00, 20:15...), however long the episodes are.
-        step = options.every_minutes * 60
-        moment = math.ceil(item.start / step) * step
-        while moment < item.end:
-            begins.append(moment - item.start)
+        # Counted from the beginning of the episode, so never right after it has begun.
+        step = moment = options.every_minutes * 60
+        while moment < item.duration:
+            begins.append(moment)
             moment += step
     if options.before_end:
         begins.append(max(0.0, item.duration - options.before_end))
@@ -62,9 +61,9 @@ class Banner:
 
     def _prepare(self, following: Episode, config: Config, logo: Overlay | None) -> tuple[Path, int, int]:
         video, font = config.video, config.subtitles.font
-        show = following.series
-        episode = "  ".join(part for part in (number_text(following), following.title) if part)
-        material = [config.banner.text, show, episode, video.width, video.height, font]
+        show = following.show
+        episode = following.text
+        material = [config.banner.text, show, episode, video.width, video.height, font, _SIZES]
         name = hashlib.sha256(json.dumps(material).encode()).hexdigest()[:16]
         folder = self.config.data_dir / "cache"
         target = folder / f"next-{name}.png"
@@ -95,12 +94,12 @@ def draw(label: str, show: str, episode: str, width: int, height: int, font: Pat
     limit = width * 0.45
     rows = []
     for text, face, colour in (
-        (label, sized(2.4), _LABEL), (show, sized(4), _TEXT), (episode, sized(2.8), _TEXT),
+        (label, sized(_SIZES[0]), _LABEL), (show, sized(_SIZES[1]), _TEXT), (episode, sized(_SIZES[2]), _TEXT),
     ):
         text = " ".join(text.split())
         if text:
             rows.append((fitted(text, face, limit), face, colour))
-    pad = round(height * 0.022)
+    pad = round(height * 0.018)
     heights = [round(face.size * 1.35) for _, face, _ in rows]
     size = (round(max(face.getlength(text) for text, face, _ in rows)) + 2 * pad, sum(heights) + 2 * pad)
     picture = Image.new("RGBA", size, (0, 0, 0, 0))

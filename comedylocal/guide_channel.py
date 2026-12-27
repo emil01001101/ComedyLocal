@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 from .banner import fitted
 from .config import Config
 from .ffmpeg import candidates, run
-from .schedule import Item, number_text
+from .schedule import Item
 from .stream import ts
 from .stream.channel import Channel
 from .stream.live import Live
@@ -161,11 +161,12 @@ def draw(
         line = (box[1] + box[3]) // 2
         begin = datetime.fromtimestamp(round(item.start + delay)).strftime("%H:%M")
         canvas.text((times, line), begin, font=normal, fill=_BAR, anchor="lm")
-        show = fitted(" ".join(item.episode.series.split()), normal, (right - text) * 0.5)
+        show = fitted(item.episode.show, normal, (right - text) * 0.5)
         canvas.text((text, line), show, font=normal, fill=_TEXT, anchor="lm")
-        episode = "  ".join(part for part in (number_text(item.episode), item.episode.title) if part)
-        after = text + normal.getlength(show) + width * 0.02
-        episode = fitted(" ".join(episode.split()), little, right - width * 0.015 - after)
+        if not item.episode.text:
+            continue
+        after = text + normal.getlength(show) + width * 0.01
+        episode = fitted("|  " + " ".join(item.episode.text.split()), little, right - width * 0.015 - after)
         canvas.text((after, line), episode, font=little, fill=_DIM, anchor="lm")
     if pages > 1:
         canvas.text((right, round(height * 0.935)), f"{page + 1} / {pages}", font=little, fill=_DIM, anchor="rm")
