@@ -14,6 +14,7 @@ from .stream.channel import Channel
 log = logging.getLogger(__name__)
 
 UPKEEP_SECONDS = 600
+MEDIA_CHECK_SECONDS = 15
 
 
 class Station:
@@ -22,7 +23,7 @@ class Station:
 
     def __init__(self, config: Config, tools: Tools, encoder: Encoder):
         self.config, self.tools, self.encoder = config, tools, encoder
-        self.db = Database(config.data_dir / "comedylocal.db")
+        self.db = Database(config.database)
         self.library = Library(config, self.db, tools)
         channel = Channel(config, self.db, tools, encoder, self.library)
         self.channels: dict[str, Channel] = {channel.id: channel}
@@ -57,28 +58,37 @@ class Station:
     async def _scan_once(self) -> None:
         try:
             await self.library.scan()
+            for channel in self.channels.values():
+                channel.refresh()
         except OSError as exc:
             log.error("The media folder cannot be read: %s", exc)
-            return
         except Exception:
             log.exception("The library scan failed")
-            return
-        for channel in self.channels.values():
-            channel.refresh()
 
     async def _scan_regularly(self) -> None:
         minutes = self.config.library.rescan_minutes
-        while minutes:
-            await asyncio.sleep(minutes * 60)
+        while True:
             await asyncio.shield(self.rescan())
+            if not await asyncio.to_thread(self.library.available):
+                log.warning("The media folder is missing or empty; waiting for it")
+                while not await asyncio.to_thread(self.library.available):
+                    await asyncio.sleep(MEDIA_CHECK_SECONDS)
+                log.info("The media folder is back")
+            elif minutes:
+                await asyncio.sleep(minutes * 60)
+            else:
+                return
 
     async def _upkeep(self) -> None:
         """Keep the guide filled even if nobody watches and nothing is rescanned."""
         while True:
             await asyncio.sleep(UPKEEP_SECONDS)
             if not self.library.scanning:
-                for channel in self.channels.values():
-                    channel.refresh()
+                try:
+                    for channel in self.channels.values():
+                        channel.refresh()
+                except Exception:                    # e.g. a full disk; it may have room next time
+                    log.exception("The schedule could not be updated")
 
     async def close(self) -> None:
         if self._closed:

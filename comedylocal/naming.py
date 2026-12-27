@@ -19,9 +19,10 @@ _EXTRA_FOLDERS = {
 _EXTRA_SUFFIX = re.compile(
     r"-(sample|trailer|featurette|behindthescenes|deleted|interview|scene|short|extra)\d*$", re.I
 )
-_EXTRA_ALONE = re.compile(r"^(sample|trailer)([ ._-]?\d+)?$|^(sample|trailer)[._-]", re.I)
-# "Show.S01E01.sample" is an extract, but "S02E05 The Trailer" may be a real
-# episode: these are only ignored when they are also short.
+_EXTRA_ALONE = re.compile(r"^(sample|trailer)([ ._-]?\d+)?$", re.I)
+_EXTRA_FIRST = re.compile(r"^(sample|trailer)[._-]", re.I)
+# "Show.S01E01.sample" is an extract, but "S02E05 The Trailer" and "Trailer.Park.Boys.S01E01"
+# may be real episodes: these are only ignored when they are also short.
 _EXTRA_MAYBE = re.compile(r"[ ._-](sample|trailer)$", re.I)
 
 _SXXEYY = re.compile(r"(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)", re.I)
@@ -29,11 +30,14 @@ _NXNN = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![0-9a-z])", re.I)
 _EPISODE = re.compile(r"(?<![a-z])(?:episode|episod|episodul|ep|e)[ ._-]*(\d{1,4})(?!\d)", re.I)
 _SEASON_FOLDER = re.compile(r"^(?:season|sezon|sezonul|series|s)[ ._-]*(\d{1,3})(?!\d)", re.I)
 _SPECIALS_FOLDER = re.compile(r"^specials?$", re.I)
-_MULTI_EPISODE = re.compile(r"^(?:[ ._-]*e?\d{2,3}(?!\d))*", re.I)
+# "S01E01E02", "S01E01-02", but not the title in "S03E07 99 Problems".
+_MULTI_EPISODE = re.compile(r"^(?:(?:[ ._-]*e|-)\d{2,3}(?!\d))*", re.I)
+# The first group are also ordinary words: tags only right before one from the second.
 _RELEASE_TAGS = re.compile(
-    r"[ ._\-\[(]+(?:\d{3,4}[pi]|4k|uhd|hdtv|web(?:[ .-]?(?:dl|rip))?|blu-?ray|bd-?rip|br-?rip|"
-    r"dvd(?:-?rip)?|hd-?rip|x26[45]|h[ .]?26[45]|hevc|xvid|divx|aac|ac3|dts|proper|repack|remux|"
-    r"multi|dual|internal|amzn|nf|10bit)(?![a-z0-9]).*$",
+    r"(?:[ ._\-\[(]+(?:proper|multi|dual|internal|nf|web)(?![a-z0-9]))*"
+    r"[ ._\-\[(]+(?:\d{3,4}[pi]|4k|uhd|hdtv|web[ .-]?(?:dl|rip)|blu-?ray|bd-?rip|br-?rip|"
+    r"dvd(?:-?rip)?|hd-?rip|x26[45]|h[ .]?26[45]|hevc|xvid|divx|aac|ac3|dts|repack|remux|"
+    r"dual[ .-]audio|amzn|10bit)(?![a-z0-9]).*$",
     re.I,
 )
 
@@ -62,7 +66,9 @@ def extra_kind(stem: str) -> str | None:
     """'extra', 'maybe' (decide by duration) or None."""
     if _EXTRA_SUFFIX.search(stem) or _EXTRA_ALONE.search(stem):
         return "extra"
-    return "maybe" if _EXTRA_MAYBE.search(stem) else None
+    if _EXTRA_FIRST.search(stem) and not (_SXXEYY.search(stem) or _NXNN.search(stem)):
+        return "extra"
+    return "maybe" if _EXTRA_MAYBE.search(stem) or _EXTRA_FIRST.search(stem) else None
 
 
 def _clean(text: str) -> str:

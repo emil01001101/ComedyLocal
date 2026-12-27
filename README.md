@@ -11,7 +11,7 @@ It runs entirely on your computer. After installation it needs no internet and n
 - All viewers share one encoder, whether they use MPEG-TS or HLS.
 - Two audio tracks and two subtitle tracks (Romanian and English by default). Every viewer
   chooses their own in the player, without affecting anybody else.
-- Hardware encoding (NVENC, Quick Sync, VAAPI, AMF) when it really works, otherwise x264.
+- Hardware encoding (NVENC, Quick Sync, VAAPI, AMF, Raspberry Pi 4) when it really works, otherwise x264.
 - Sent in Full HD (1920x1080, 25 pictures per second), never more. Larger files, such as 4K, are reduced.
 - One Python program, for Linux and Windows.
 
@@ -34,11 +34,23 @@ about 6 Mbit/s of network.
 
 - **System:** Windows 10/11 or a Linux with Python 3.11+ (Ubuntu 24.04, Debian 12 or newer), 64-bit,
   and FFmpeg 6.1 or newer (tested with 8.0).
-- **Processor:** 4 cores. On an old Core i7-4790K, sending a Full HD file kept 1.5 of 8 threads busy
-  without hardware encoding and 0.9 with it; a 4K file 3.7 and 2.6.
+- **Processor:** 4 cores. On an old Core i7-4790K, sending a Full HD file kept 1.3 to 2 of
+  8 threads busy without hardware encoding and 0.5 to 0.9 with it; a 4K file about 3.5 and 2.8.
 - **Memory:** 4 GB; 8 GB if you have 4K files.
 - **Players:** anything that plays 1080p H.264, including Android and Android TV. Android cannot be
   the server.
+
+### Raspberry Pi 4
+
+Meant to work for a home with up to five viewers, but **not tested on a real one yet**:
+
+- Use the 64-bit Raspberry Pi OS based on Debian 13 (its FFmpeg is new enough), 4 GB of memory and
+  a network cable: five viewers need about 30 Mbit/s.
+- The board's own H.264 encoder is found automatically. The log must say `Video encoder:
+  h264_v4l2m2m`; if it says `libx264`, add your user to the `video` group and restart.
+- Prefer H.264 files up to Full HD. 4K and 10-bit HEVC files are probably too much for it.
+- If it stutters, set 1280x720 under `[video]`; `normalize = false` under `[audio]` helps a little.
+- A Raspberry Pi 5 has no H.264 encoder and uses its faster processor instead.
 
 ## Folder layout
 
@@ -90,8 +102,14 @@ prefer to manage Python yourself:
 python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt && python -m comedylocal
 ```
 
-**Start with the computer:** use [deploy/comedylocal.service](deploy/comedylocal.service);
-the steps are written at the top of the file.
+**Start with the computer:** run this once. It asks for your password, because it adds a systemd
+service.
+
+```bash
+./start.sh --autostart
+```
+
+To undo: `sudo systemctl disable --now comedylocal`.
 
 **Hardware encoding:** the user that runs ComedyLocal must be allowed to use the graphics card,
 usually by being in the `video` and `render` groups.
@@ -117,21 +135,35 @@ Afterwards a double click on `start.bat` is enough. In `config.toml`, write Wind
 **single** quotes: `media_dir = 'D:\Series'`. If FFmpeg is not in PATH, set the full paths of
 `ffmpeg.exe` and `ffprobe.exe` under `[ffmpeg]`.
 
-**Start with the computer (Task Scheduler):**
+**Start with the computer:** open PowerShell with *Run as administrator* and run this once:
 
-1. Open *Task Scheduler* → *Create Task…* and name it `ComedyLocal`.
-2. *General*: choose *Run whether user is logged on or not*.
-3. *Triggers* → *New…* → *At startup*.
-4. *Actions* → *New…* → *Start a program*:
-   - Program: `C:\ComedyLocal\.venv\Scripts\python.exe`
-   - Arguments: `-m comedylocal`
-   - Start in: `C:\ComedyLocal`
-5. *Conditions*: clear *Start the task only if the computer is on AC power* on a laptop.
-6. *Settings*: clear *Stop the task if it runs longer than…*, and turn on *If the task fails,
-   restart every 1 minute*.
+```powershell
+C:\ComedyLocal\start.bat --autostart
+```
 
-Run `start.bat` once by hand first. A network drive letter such as `Z:` does not exist for such a
-task; use `'\\server\share\Series'` instead.
+It creates a task named `ComedyLocal` in *Task Scheduler*, which runs without a window and without
+anybody logged on. To undo: `schtasks /Delete /TN ComedyLocal`.
+
+If the shows are on a network share, write it as `'\\server\share\Series'`, because letters such as
+`Z:` do not exist for such a task. Then open the task and, under *General*, clear *Do not store
+password*, so that Windows can log on to the share.
+
+## It looks after itself
+
+Once started, the server needs nobody, on any system:
+
+| What happens | What the server does |
+| --- | --- |
+| New, changed or deleted files | It rescans every 30 minutes and updates the schedule and the guide. |
+| The disk or network share is missing, at startup or later | It waits, checks every 15 seconds and goes on when it is back. |
+| A damaged file | It is skipped, and tried again at the next scan. |
+| FFmpeg crashes or hangs | It is restarted at the same second; after three failures the next episode follows. |
+| The graphics encoder stops working | Another encoder is chosen, at worst the processor. |
+| The clock was wrong and is corrected (a Raspberry Pi has no battery for it) | The programme moves to the right time. |
+| A power cut damages the database | It is set aside as `comedylocal.db.damaged` and a new one is made. The schedule begins again. |
+| The server itself ends | With `--autostart`, the system starts it again. |
+
+What happened is in `data/comedylocal.log`, which never grows beyond 3 MB.
 
 ## Add the channel to a player
 
@@ -209,7 +241,7 @@ The ones you are most likely to want:
 | `[schedule] block_size` | `4` | Consecutive episodes per show |
 | `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
-| `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `cpu` |
+| `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `v4l2m2m` (Raspberry Pi 4), `cpu` |
 | `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |
 
 ## Firewall
@@ -238,7 +270,7 @@ The Windows network must be marked as *Private*. Do not create any rule in the r
 | The player cannot connect | Try `http://SERVER-ADDRESS:8383/` in a browser on that device. If it does not open, it is the firewall, or the device is on a guest Wi-Fi. Do not use `localhost` on another device. |
 | Port already in use | Change `port` under `[server]`, and the link in the player. |
 | The channel stutters | The computer cannot encode fast enough. Look for `Video encoder:` in the log. Try hardware encoding, `x264_preset = "ultrafast"`, or 1280x720. On Wi-Fi, lower `bitrate_kbps`. |
-| Hardware encoding is not chosen | The log says why each encoder was rejected. On Linux check the driver and the `render` group. |
+| Hardware encoding is not chosen | The log says why each encoder was rejected. On Linux check the driver and the `render` group (`video` on a Raspberry Pi). |
 | A show is missing | See the log for *skipping*; damaged files are left out. Press *Rescan library*. New files enter the part of the schedule that has not been generated yet, so up to 48 hours later. |
 | No subtitles | Check that the track is on in the player. The name of an external file must begin with the name of the video. Otherwise see `burn` above. |
 | Wrong letters in subtitles | Save the file as UTF-8. |
@@ -291,6 +323,8 @@ Where the wishes left room, the simple solution was chosen:
 - Subtitles made of pictures exist only in MPEG-TS; HLS has no format for them.
 - DVB has no "default subtitle" mark. The default language is listed first, and the player decides
   whether to turn it on. HLS does have the mark.
+- Files that do not say how their colours are stored are taken for what players assume: BT.709 in HD,
+  BT.601 in SD.
 - HDR films are not tone-mapped, so they look a little washed out.
 - `data/` contains only the schedule and caches. Delete it to start from scratch.
 - Hardware encoders are tested by encoding *and* decoding a sample, because a driver may report
@@ -305,7 +339,7 @@ The tests make their own clips with FFmpeg:
 ```
 
 Tested on Ubuntu with Python 3.14 and FFmpeg 8.0, with x264 and with VAAPI on an AMD card, and the
-web page in Chromium. **Not tested yet:** Windows, NVENC, Quick Sync and AMF, and real VLC, Kodi and
+web page in Chromium. **Not tested yet:** Windows, NVENC, Quick Sync, AMF and Raspberry Pi, and real VLC, Kodi and
 TiviMate installations. Reports are welcome.
 
 ## Alternatives

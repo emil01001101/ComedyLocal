@@ -13,7 +13,7 @@ import httpx
 import pytest
 import uvicorn
 
-from comedylocal.__main__ import Server, first_configuration
+from comedylocal.__main__ import Server, first_configuration, main
 from comedylocal.config import load
 from comedylocal.ffmpeg import choose_encoder
 from comedylocal.station import Station
@@ -194,3 +194,46 @@ def test_first_start_creates_a_configuration(tmp_path):
     assert "media_dir" in path.read_text(encoding="utf-8")
     assert first_configuration(path, str(folder)) is True
     assert load(path).media_dir == folder.resolve()
+
+
+def _settings(tmp_path, port=8383):
+    (tmp_path / "media").mkdir()
+    file = tmp_path / "config.toml"
+    file.write_text(f"[library]\nmedia_dir = 'media'\n[server]\nhost = '127.0.0.1'\nport = {port}\n"
+                    "[video]\nencoder = 'cpu'\n", encoding="utf-8")
+    return file
+
+
+def test_a_damaged_database_does_not_stop_the_channel(tools, tmp_path):
+    file = _settings(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/comedylocal.db").write_bytes(b"nonsense" * 1000)
+    assert main(["--config", str(file), "--check"]) == 0
+    assert (tmp_path / "data/comedylocal.db.damaged").read_bytes().startswith(b"nonsense")
+    assert main(["--config", str(file), "--check"]) == 0
+
+
+def test_a_database_that_cannot_be_opened_is_explained(tools, tmp_path, capsys):
+    file = _settings(tmp_path)
+    (tmp_path / "data/comedylocal.db").mkdir(parents=True)
+    assert main(["--config", str(file), "--check"]) == 1
+    assert "Cannot use the database" in capsys.readouterr().err
+
+
+def test_a_disk_that_is_not_connected_yet_is_no_reason_to_stop(tools, tmp_path):
+    file = _settings(tmp_path)
+    assert main(["--config", str(file), "--check"]) == 0
+    (tmp_path / "media").rmdir()
+    assert main(["--config", str(file), "--check"]) == 0
+
+
+def test_a_second_copy_does_not_touch_the_first(tools, tmp_path, capsys, monkeypatch):
+    started = []
+    monkeypatch.setattr(Station, "start", lambda self: started.append(self))
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        assert main(["--config", str(_settings(tmp_path, busy.getsockname()[1]))]) == 1
+    assert not started
+    assert "already running" in capsys.readouterr().err
+    assert "already running" in (tmp_path / "data/comedylocal.log").read_text(encoding="utf-8")

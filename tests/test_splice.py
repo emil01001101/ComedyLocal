@@ -9,7 +9,7 @@ from PIL import Image
 
 from comedylocal.ffmpeg import choose_encoder
 from comedylocal.stream import command, ts
-from comedylocal.stream.splicer import FIRST_BASE
+from comedylocal.stream.splicer import FIRST_BASE, Splicer
 from conftest import ffmpeg, make_clip, make_config
 from pipeline import episode_of, ffprobe, packets, play
 
@@ -312,3 +312,58 @@ def test_a_4k_file_is_sent_in_full_hd(tools, tmp_path):
     assert {(p["width"], p["height"]) for p in pictures} == {(1920, 1080)}
     times = [int(p["pts"]) for p in pictures]
     assert {b - a for a, b in zip(times, times[1:])} == {3600}
+
+
+@pytest.mark.parametrize("size, tagged, expected", [
+    ("1280x720", False, (81, 90, 240)),      # HD without a colour description: sent as it is
+    ("1280x720", True, (81, 90, 240)),
+    ("720x576", False, (63, 102, 240)),      # SD is converted to the colours of HD
+])
+def test_colours_are_right_even_if_the_file_does_not_describe_them(tools, tmp_path, size, tagged, expected):
+    config = make_config(tmp_path)
+    codec = ("libx264", "-preset", "ultrafast", "-qp", "0")
+    if tagged:
+        codec += ("-bsf:v", "h264_metadata=matrix_coefficients=1")
+    clip = make_clip(tmp_path / "media" / "Show" / "a.mkv", 2, size=size, color="red", vcodec=codec)
+    episode = asyncio.run(episode_of(tools, config, clip))
+    assert (episode.media["video"]["matrix"] == "bt709") is tagged
+    recorder, _ = play(tools, config, [(episode, 0, 1)])
+    (tmp_path / "out.ts").write_bytes(recorder.bytes())
+    ffmpeg("-i", tmp_path / "out.ts", "-map", "0:v", "-frames:v", "1", "-f", "rawvideo", tmp_path / "out.yuv")
+    raw, luma = (tmp_path / "out.yuv").read_bytes(), 640 * 360
+    middle = (raw[luma // 2 + 320], raw[luma + luma // 8 + 160], raw[luma + luma // 4 + luma // 8 + 160])
+    assert middle == pytest.approx(expected, abs=2)
+
+
+def test_players_can_join_when_the_encoder_describes_the_video_only_once(tools, tmp_path, monkeypatch):
+    """Like the encoder of a Raspberry Pi: no parameter sets after the first key frame."""
+    original, stripped = Splicer._key_frame, []
+
+    def only_once(self, packet):
+        at = ts.payload_offset(packet)
+        es = at + 9 + packet[at + 8]
+        headers = ts.video_headers(packet[es:])
+        assert headers
+        if self.run.frames:
+            picture = packet[es:].replace(headers, b"").replace(headers[1:], b"")
+            removed = ts.PACKET - es - len(picture)
+            assert removed >= len(headers) - 1 and not ts.has_headers(picture)
+            packet = (packet[:4] + bytes((packet[4] + removed,)) + packet[5:at] + b"\xff" * removed
+                      + packet[at:es] + picture)
+            stripped.append(packet)
+        return original(self, packet)
+
+    monkeypatch.setattr(Splicer, "_key_frame", only_once)
+    config = make_config(tmp_path)
+    clip = make_clip(tmp_path / "media" / "Show" / "a.mkv", 6, audio=[("eng", 440)], pattern=True)
+    episode = asyncio.run(episode_of(tools, config, clip))
+    recorder, _ = play(tools, config, [(episode, 0, 6)])
+    assert len(stripped) == 2 and all(len(p) == ts.PACKET for p in stripped)
+    starts = [i for i, (_, key, _) in enumerate(recorder.chunks) if key]
+    assert len(starts) == 3
+    late = tmp_path / "late.ts"
+    late.write_bytes(b"".join(c[0] for c in recorder.chunks[starts[1]:]))
+    result = subprocess.run(["ffmpeg", "-v", "error", "-i", str(late), "-map", "0:v", "-f", "framemd5", "-"],
+                            capture_output=True, text=True)
+    assert result.stderr == ""
+    assert sum(not line.startswith("#") for line in result.stdout.splitlines()) == 4 * 25

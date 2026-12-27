@@ -58,6 +58,10 @@ class Track:
             handle.seek(event.offset)
             return handle.read(event.size)
 
+    def lost(self) -> bool:
+        """Somebody emptied the cache folder; it has to be prepared again."""
+        return bool(self.events) and not (self.data_file and self.data_file.is_file())
+
 
 def select(media: dict, language: str, untagged: str) -> dict | None:
     """The best subtitle source of an episode for one language, or None.
@@ -132,6 +136,10 @@ class Preparer:
         """Prepare in the background; repeated calls share the same work."""
         key = self.key(episode)
         task = self._tasks.get(key)
+        if task is not None and any(track.lost() for track in self._ready.get(key, {}).values()):
+            self._ready.pop(key)
+            self._tasks.pop(key)
+            task = None
         if task is None:
             task = asyncio.create_task(self._prepare(key, episode))
             self._tasks[key] = task

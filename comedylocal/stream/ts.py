@@ -133,6 +133,36 @@ def payload_offset(packet: bytes) -> int:
     return 5 + packet[4] if control & 0x20 else 4
 
 
+# --- H.264 ---------------------------------------------------------------------------------------
+
+def video_headers(data: bytes) -> bytes:
+    """The parameter sets (SPS, PPS) at the start of an H.264 picture, with start codes."""
+    found, at = b"", data.find(b"\x00\x00\x01")
+    while at >= 0 and at + 3 < len(data):
+        end = data.find(b"\x00\x00\x01", at + 3)
+        if data[at + 3] & 31 in (7, 8):
+            if end < 0:
+                return b""                           # cut off: not safe to repeat
+            found += b"\0" + data[at:end].rstrip(b"\0")
+        elif data[at + 3] & 31 in (1, 5):
+            break
+        at = end
+    return found
+
+
+def has_headers(data: bytes) -> bool:
+    return any(piece[:1] and piece[0] & 31 == 7 for piece in data.split(b"\x00\x00\x01")[1:])
+
+
+def insert_payload(packet: bytes, at: int, extra: bytes) -> list[bytes]:
+    """Put ``extra`` (under 160 bytes) before byte ``at`` of a packet, moving the rest along."""
+    data, room = extra + packet[at:], PACKET - at
+    first, rest = packet[:at] + data[:room], data[room:]
+    missing = PACKET - 4 - len(rest)
+    stuffing = bytes((missing - 1,)) + (b"\0" + b"\xff" * (missing - 2) if missing > 1 else b"")
+    return [first, bytes((0x47, packet[1] & 0x1F, packet[2], 0x30)) + stuffing + rest]
+
+
 # --- packetising ----------------------------------------------------------------------------------
 
 def pes_packets(pid: int, pts: int, payload: bytes, counter: int) -> tuple[bytes, int]:

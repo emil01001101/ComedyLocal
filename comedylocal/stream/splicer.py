@@ -16,12 +16,15 @@ So for the player an episode change is just another key frame.
 from __future__ import annotations
 
 import bisect
+import logging
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from ..subtitles.prepare import Track
 from . import dvb, ts
 from .ts import CLOCK, PACKET
+
+log = logging.getLogger(__name__)
 
 AUDIO_FRAME = 1024 * CLOCK // 48_000
 TABLE_INTERVAL = CLOCK * 4 // 10
@@ -81,6 +84,7 @@ class Splicer:
         self._out_key, self._out_wall = False, 0.0
         self._skipping: dict[int, bool] = {}
         self._frames: dict[int, tuple[int, bytearray]] = {}
+        self._headers = b""            # of the current run's H.264 stream
 
     # --- runs ---
 
@@ -89,6 +93,7 @@ class Splicer:
         self._rest, self._held = b"", []
         self._skipping, self._frames = {}, {}
         self._next_event = {}
+        self._headers = b""
         return self.run
 
     def attach(self, tracks: dict[str, Track]) -> None:
@@ -168,7 +173,30 @@ class Splicer:
             packet[at + 14:at + 19] = ts.write_timestamp(dts, 1)
         return pts, dts
 
+    def _key_frame(self, packet: bytes) -> list[bytes]:
+        """Make sure that players can start here.
+
+        Some encoders (Raspberry Pi) describe the video only once, before the first picture.
+        """
+        at = ts.payload_offset(packet)
+        at += 9 + packet[at + 8]
+        picture = packet[at:]
+        if headers := ts.video_headers(picture):
+            self._headers = headers
+        elif self._headers and len(self._headers) < 160 and not ts.has_headers(picture):
+            if picture[:5] == b"\0\0\0\x01\x09":       # an access unit delimiter stays first
+                at += 6
+            return ts.insert_payload(packet, at, self._headers)
+        return [packet]
+
     def _video(self, original: bytes) -> None:
+        if original[1] & 0x40 and original[3] & 0x20 and original[4] and original[5] & 0x40:
+            for packet in self._key_frame(original):
+                self._video_packet(packet)
+        else:
+            self._video_packet(original)
+
+    def _video_packet(self, original: bytes) -> None:
         run, packet = self.run, bytearray(original)
         key, pts = False, None
         if packet[3] & 0x20 and packet[4]:
@@ -276,7 +304,13 @@ class Splicer:
             following = self._next_event[language]
             while following < len(events) and run.place(events[following].time) <= until:
                 event = events[following]
-                self._write_subtitle(language, run.place(event.time), track.read(event))
+                try:
+                    data = track.read(event)
+                except OSError as exc:               # never at the expense of the picture
+                    log.warning("No %s subtitles for the rest of this episode: %s", language, exc)
+                    following = len(events)
+                    break
+                self._write_subtitle(language, run.place(event.time), data)
                 following += 1
             self._next_event[language] = following
             if not events and self._clock - self._last_subtitle[language] > SUBTITLE_KEEPALIVE:

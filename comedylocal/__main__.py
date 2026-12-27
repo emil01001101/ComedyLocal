@@ -6,14 +6,17 @@ import argparse
 import asyncio
 import json
 import logging
+import logging.handlers
 import socket
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import uvicorn
 
-from . import __version__
+from . import __version__, autostart
 from .config import Config, ConfigError, load
+from .db import Database, StorageError
 from .ffmpeg import IS_WINDOWS, FFmpegError
 from .station import Station
 from .web import create_app
@@ -22,12 +25,27 @@ log = logging.getLogger("comedylocal")
 EXAMPLE = Path(__file__).parent / "config.example.toml"
 
 
+class PortError(Exception):
+    """The web address cannot be used."""
+
+
 class Server(uvicorn.Server):
     """Ends the streams and FFmpeg first; otherwise uvicorn would wait for viewers."""
 
-    def __init__(self, config: uvicorn.Config, station: Station):
+    def __init__(self, config: uvicorn.Config, station: Station, ready: Callable[[], None] | None = None):
         super().__init__(config)
-        self.station = station
+        self.station, self.ready = station, ready
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        try:
+            await super().startup(sockets)
+        except SystemExit:                           # uvicorn has already logged the reason
+            raise PortError(
+                f"Port {self.config.port} cannot be used. ComedyLocal is probably already running;\n"
+                "  otherwise choose another port under [server] in the settings."
+            ) from None
+        if self.ready:
+            self.ready()
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         log.info("Stopping")
@@ -58,24 +76,45 @@ def first_configuration(path: Path, media: str | None) -> bool:
     if media:
         folder = str(Path(media).expanduser().resolve())
         text = text.replace('media_dir = ""', f"media_dir = {json.dumps(folder, ensure_ascii=False)}", 1)
-    path.write_text(text, encoding="utf-8")
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"Cannot create {path}: {exc.strerror}") from None
     print(f"Created {path.resolve()}")
     return bool(media)
 
 
+def log_to_file(config: Config) -> logging.Handler | None:
+    """A server started with the computer has no window where its messages could be read."""
+    try:
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            config.data_dir / "comedylocal.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    except OSError as exc:
+        log.warning("No log file: %s", exc)
+        return None
+    handler.setFormatter(logging.getLogger().handlers[0].formatter)
+    logging.getLogger().addHandler(handler)
+    return handler
+
+
 async def serve(config: Config) -> int:
     station = await Station.create(config)
-    app = create_app(station)
-    server = Server(uvicorn.Config(
-        app, host=config.server.host, port=config.server.port, log_config=None, access_log=False,
-        lifespan="off", timeout_graceful_shutdown=3, server_header=False, ws="none",
-    ), station)
-    logging.getLogger("uvicorn.error").addFilter(_NoKickedViewers())
-    try:
+
+    def ready() -> None:
+        # Only now: a second copy, started by mistake, must not touch the schedule of the first.
         station.start()
         address = config.server.host if config.server.host not in ("0.0.0.0", "::") else local_address()
         log.info("Web page:       http://%s:%d/", address, config.server.port)
         log.info("Add in player:  http://%s:%d/playlist.m3u", address, config.server.port)
+
+    app = create_app(station)
+    server = Server(uvicorn.Config(
+        app, host=config.server.host, port=config.server.port, log_config=None, access_log=False,
+        lifespan="off", timeout_graceful_shutdown=3, server_header=False, ws="none",
+    ), station, ready)
+    logging.getLogger("uvicorn.error").addFilter(_NoKickedViewers())
+    try:
         await server.serve()
         return 0 if server.started else 1
     finally:
@@ -87,6 +126,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=Path("config.toml"), help="settings file (config.toml)")
     parser.add_argument("--media", metavar="FOLDER", help="folder with the shows (overrides media_dir)")
     parser.add_argument("--check", action="store_true", help="check settings and FFmpeg, then exit")
+    parser.add_argument("--autostart", action="store_true", help="start now and with the computer")
     parser.add_argument("--verbose", action="store_true", help="log more, including FFmpeg's messages")
     parser.add_argument("--version", action="version", version=f"ComedyLocal {__version__}")
     options = parser.parse_args(arguments)
@@ -102,23 +142,37 @@ def main(arguments: list[str] | None = None) -> int:
         logging.getLogger(noisy).setLevel(logging.WARNING)
     logging.getLogger("uvicorn").setLevel(logging.INFO if options.verbose else logging.WARNING)
 
+    log_file = None
     try:
-        if not options.config.exists() and not first_configuration(options.config, options.media):
-            print("Open it, set media_dir to the folder with your shows, then start again.")
-            return 1
+        if not options.config.exists():
+            if not first_configuration(options.config, options.media):
+                print("Open it, set media_dir to the folder with your shows, then start again.")
+                return 1
+        elif options.autostart and options.media:
+            raise ConfigError(f"--media is for one start only. Set media_dir in {options.config} instead.")
         config = load(options.config, options.media)
         loop_factory = asyncio.ProactorEventLoop if IS_WINDOWS else None
         with asyncio.Runner(loop_factory=loop_factory) as runner:
-            if options.check:
+            if options.check or options.autostart:
                 runner.run(Station.check(config))
+                Database(config.database).close()
                 print("Settings and FFmpeg are fine.")
+                if options.autostart:
+                    autostart.install(config, options.config)
                 return 0
+            log_file = log_to_file(config)
             return runner.run(serve(config))
-    except (ConfigError, FFmpegError) as exc:
+    except (ConfigError, FFmpegError, StorageError, PortError) as exc:
         print(f"\n{exc}\n", file=sys.stderr)
-        return 2
+        if log_file:
+            log_file.handle(log.makeRecord(log.name, logging.ERROR, __file__, 0, str(exc), (), None))
+        return 2 if isinstance(exc, (ConfigError, FFmpegError)) else 1
     except KeyboardInterrupt:
         return 0
+    finally:
+        if log_file:
+            logging.getLogger().removeHandler(log_file)
+            log_file.close()
 
 
 if __name__ == "__main__":

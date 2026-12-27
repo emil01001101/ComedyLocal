@@ -15,13 +15,22 @@ class Cue:
 
 
 def decode(data: bytes) -> str:
-    """UTF-8 (or UTF-16 with a BOM), otherwise cp1250 or iso-8859-2."""
+    """UTF-8 or UTF-16, otherwise cp1250 or iso-8859-2."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16", "replace")
     try:
-        return data.decode("utf-8-sig")
+        text = data.decode("utf-8-sig")
+        # UTF-16 without a BOM: every other byte of the digits and simple letters is zero.
+        for zeros, encoding in ((data[1::2], "utf-16-le"), (data[::2], "utf-16-be")):
+            if zeros.count(0) > len(data) // 4:
+                return data.decode(encoding, "replace")
+        return text
     except UnicodeDecodeError:
-        pass
+        # Letters of the other encodings hardly ever form valid UTF-8, so this is a damaged file.
+        text = data.decode("utf-8-sig", "replace")
+        damaged = text.count("\ufffd")
+        if sum(char > "\x7f" for char in text) > 2 * damaged:
+            return text.replace("\ufffd", "")
     # Romanian letters have the same codes in both. What differs: 0x80-0x9F holds
     # typographic quotes in cp1250 and only invisible control codes in iso-8859-2.
     if any(0x80 <= byte <= 0x9F for byte in data):

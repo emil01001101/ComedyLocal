@@ -246,7 +246,7 @@ def create_app(station: Station) -> FastAPI:
             },
             "ffmpeg": {
                 "state": selected.state, "running": selected.process is not None,
-                "starts": selected.starts, "encoder": station.encoder.codec, "version": station.tools.version,
+                "starts": selected.starts, "encoder": selected.encoder.codec, "version": station.tools.version,
             },
             "library": {
                 "scanning": station.library.scanning,

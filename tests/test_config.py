@@ -61,3 +61,17 @@ def test_the_picture_is_never_larger_than_full_hd(tmp_path):
         make_config(tmp_path, video={"width": 3840, "height": 2160})
     assert "[video] width: must be between 160 and 1920" in str(error.value)
     assert "[video] height: must be between 120 and 1080" in str(error.value)
+
+
+def test_a_file_saved_by_notepad(tmp_path):
+    file = tmp_path / "config.toml"
+    file.write_bytes(b"\xef\xbb\xbf[library]\r\nmedia_dir = '.'\r\n")
+    assert config.load(file).media_dir.resolve() == tmp_path.resolve()
+
+
+@pytest.mark.parametrize("content", ["[server]\nport = inf", "[server]\nport = nan", "library = 5"])
+def test_nonsense_is_an_error_not_a_crash(tmp_path, content):
+    file = tmp_path / "config.toml"
+    file.write_text(content, encoding="utf-8")
+    with pytest.raises(config.ConfigError):
+        config.load(file, str(tmp_path))

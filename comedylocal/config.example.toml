@@ -60,7 +60,7 @@ height = 1080
 fps = 25
 # Kilobits per second.
 bitrate_kbps = 5000
-# "auto", "nvenc", "qsv", "vaapi", "amf" or "cpu".
+# "auto", "nvenc", "qsv", "vaapi", "amf", "v4l2m2m" (Raspberry Pi 4) or "cpu".
 # "auto" really tests each hardware encoder at startup, then falls back to cpu.
 encoder = "auto"
 # libx264 speed/quality trade-off (only for the cpu encoder).

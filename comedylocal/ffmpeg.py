@@ -279,6 +279,10 @@ def _candidates(kind: str, video: VideoConfig) -> list[Encoder]:
                     ["-vaapi_device", str(node)], ["-async_depth", "1", "-bf", "0"])
             for node in sorted(Path("/dev/dri").glob("renderD*"))
         ]
+    if kind == "v4l2m2m":                        # Raspberry Pi 4 and similar boards
+        if platform.system() != "Linux":
+            return []
+        return [Encoder("v4l2m2m", "h264_v4l2m2m", options=["-num_capture_buffers", "16"])]
     raise ValueError(kind)
 
 
@@ -309,7 +313,7 @@ async def _works(tools: Tools, encoder: Encoder, video: VideoConfig) -> str | No
 
 
 async def choose_encoder(tools: Tools, video: VideoConfig) -> Encoder:
-    kinds = ["nvenc", "qsv", "vaapi", "amf"] if video.encoder == "auto" else [video.encoder]
+    kinds = ["nvenc", "qsv", "vaapi", "amf", "v4l2m2m"] if video.encoder == "auto" else [video.encoder]
     for kind in kinds:
         if kind == "cpu":
             break

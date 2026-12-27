@@ -12,7 +12,7 @@ from typing import AsyncIterator, Callable
 
 from ..config import Config
 from ..db import Database
-from ..ffmpeg import Encoder, Tools, spawn, terminate
+from ..ffmpeg import Encoder, Tools, choose_encoder, spawn, terminate
 from ..library import Library, long_path
 from ..logo import Logo
 from ..schedule import Episode, Item, Schedule
@@ -29,6 +29,7 @@ HLS_TIMEOUT = 30           # an HLS viewer is gone after this long without a seg
 MAX_LAG = 10               # when the computer cannot keep up, jump instead of drifting away
 STALL_TIMEOUT = 20
 MAX_FAILURES = 3
+MAX_HLS_VIEWERS = 500
 HEARTBEAT = 10
 
 
@@ -154,8 +155,8 @@ class Channel:
         if token in self._hls_expired:
             return False
         if token not in self._hls_viewers:
-            if len(self._hls_viewers) >= 500:
-                return False
+            if len(self._hls_viewers) >= MAX_HLS_VIEWERS:    # invented by somebody; real ones come back
+                del self._hls_viewers[min(self._hls_viewers, key=self._hls_viewers.__getitem__)]
             self._hls_viewers[token] = time.monotonic()
             log.info("%s: an HLS viewer started watching (viewers: %d)", self.id, self.viewer_count)
         self._somebody_watches()
@@ -287,9 +288,12 @@ class Channel:
                     log.warning("%s: %.0f s behind the schedule, jumping to the present",
                                 self.id, now - self.head)
                     self.head = now
+                elif self.head > now + self.config.ffmpeg.buffer_seconds + MAX_LAG:
+                    log.warning("%s: the computer's clock was set back, following it", self.id)
+                    self.head = now
                 item = self.schedule.at(self.head)
                 if item is None and not self.library.scanning:   # never plan with half a library
-                    self.schedule.extend(self.head)
+                    self.schedule.refresh(self.head)     # also closes a gap left by a wrong clock
                     item = self.schedule.at(self.head)
                 if item is None:
                     self.state = "nothing to air"
@@ -299,7 +303,7 @@ class Channel:
                     continue
                 source = self.library.path_of(item.episode.path)
                 if not await asyncio.to_thread(long_path(source).is_file):
-                    if not await asyncio.to_thread(self.config.media_dir.is_dir):
+                    if not await asyncio.to_thread(self.library.available):
                         self.state = "media folder unavailable"
                         log.error("%s: the media folder is not available", self.id)
                         await asyncio.sleep(5)
@@ -324,6 +328,9 @@ class Channel:
                 failed_item = item.id
                 log.error("%s: FFmpeg failed on %s (%d/%d): %s",
                           self.id, item.episode.path, failures, MAX_FAILURES, problem)
+                if failures == MAX_FAILURES - 1 and self.encoder.kind != "cpu":
+                    # Perhaps it is not the file: graphics drivers can stop working at any time.
+                    self.encoder = await choose_encoder(self.tools, self.config.video)
                 if failures >= MAX_FAILURES:
                     log.error("%s: giving up on %s", self.id, item.episode.path)
                     self.schedule.cut(item, self.head, self.head)

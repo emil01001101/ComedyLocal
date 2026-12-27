@@ -44,13 +44,28 @@ def choose_audio(media: dict, wanted: list[str], untagged: str) -> list[int | No
     return result
 
 
-def video_chain(config: Config) -> str:
+def _missing_colours(source: dict) -> list[str]:
+    """What players assume about a file that does not say how its colours are stored.
+
+    FFmpeg would take every such file for standard definition: wrong colours in HD, and a
+    costly conversion of a picture that could be used as it is.
+    """
+    if source.get("matrix") not in (None, "unknown", "reserved"):
+        return []
+    if not (source.get("pixels") or "").startswith("yuv"):
+        return []
+    hd = source["width"] >= 1280 or source["height"] > 576
+    return [f"setparams=colorspace={'bt709' if hd else 'smpte170m'}"]
+
+
+def video_chain(config: Config, source: dict) -> str:
     video = config.video
     w, h = video.width, video.height
     return ",".join([
         "bwdif=mode=send_frame:deint=interlaced",
         # Before scaling: pictures of a 50 or 60 fps file that are not sent cost nothing more.
         f"fps={video.fps}:start_time=0",
+        *_missing_colours(source),
         # "dar" honours non-square pixels (DVDs); the result has square ones.
         f"scale=w='max(2,trunc(min({w},{h}*dar)/2+0.01)*2)':h='max(2,trunc(min({h},{w}/dar)/2+0.01)*2)'"
         ":out_color_matrix=bt709:out_range=tv",
@@ -83,7 +98,7 @@ def build(
     args += ["-ss", f"{position:.3f}", "-i", str(source)]
     inputs = 1
 
-    graph = [f"[0:{media['video']['index']}]{video_chain(config)}[picture]"]
+    graph = [f"[0:{media['video']['index']}]{video_chain(config, media['video'])}[picture]"]
     picture = "picture"
     if burn is not None:
         if burn.file is not None:

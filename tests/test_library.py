@@ -4,6 +4,7 @@ from pathlib import PurePosixPath
 
 import pytest
 
+from comedylocal import library as library_module
 from comedylocal import naming
 from comedylocal.db import Database
 from comedylocal.library import Library
@@ -17,6 +18,14 @@ from conftest import make_clip, make_config, srt
     ("Show/Season 2/Episode 11 - The End.mkv", 2, 11, "The End"),
     ("Show/Show.S02E03.The.One.With.1080p.WEB-DL.x264-GRP.mkv", 2, 3, "The One With"),
     ("Show/Show S01E01E02 Pilot.mkv", 1, 1, "Pilot"),
+    ("Show/Show S01E01-02 Pilot.mkv", 1, 1, "Pilot"),
+    ("Show/Show S03E07 99 Problems.mkv", 3, 7, "99 Problems"),
+    ("Show/Show S01E03 - 24 Hours.mkv", 1, 3, "24 Hours"),
+    ("Show/Show.S01E05.The.Multi.Tool.720p.mkv", 1, 5, "The Multi Tool"),
+    ("Show/Show S05E12 Dual Spires.mkv", 5, 12, "Dual Spires"),
+    ("Show/Show S01E03 The Web.mkv", 1, 3, "The Web"),
+    ("Show/Show.S01E04.PROPER.NF.WEB.h264-GRP.mkv", 1, 4, "Episode 4"),
+    ("Show/Show.S01E06.Home.Dual.Audio.1080p.mkv", 1, 6, "Home"),
     ("Show/Sezonul 3/Episodul 7.avi", 3, 7, "Episode 7"),
     ("Show/Show 1920x1080 clip.mkv", None, None, "Show 1920x1080 clip"),
     ("Show/Specials/Reunion.mkv", 0, None, "Reunion"),
@@ -40,6 +49,14 @@ def test_natural_order_for_unknown_names():
 def test_sidecar_names(sub, expected):
     match = naming.match_subtitle("Ep 1", sub)
     assert (match and (match.language, match.forced)) == expected
+
+
+@pytest.mark.parametrize("name, kind", [
+    ("sample", "extra"), ("Sample-2", "extra"), ("trailer.the-show", "extra"), ("Show S01E01-trailer", "extra"),
+    ("Trailer.Park.Boys.S01E01", "maybe"), ("sample-show.1x01", "maybe"), ("Trailer Park Boys S01E01", None),
+])
+def test_extras_by_name(name, kind):
+    assert naming.extra_kind(name) == kind
 
 
 def test_scan(tmp_path, tools):
@@ -73,9 +90,9 @@ def test_scan(tmp_path, tools):
         "Show.S01E01.ro.srt": "ron", "Subs/Show.S01E01.en.srt": "eng",
     }
 
-    assert asyncio.run(library.scan()).probed == 0            # nothing changed
+    assert asyncio.run(library.scan()).probed == 1            # only the broken file is tried again
     first.with_suffix(".ro.srt").write_text(srt([(0, 1, "Salut!")]), encoding="utf-8")
-    assert asyncio.run(library.scan()).probed == 1            # a changed subtitle counts
+    assert asyncio.run(library.scan()).probed == 2            # a changed subtitle counts
     (media / "B/B.1x02.avi").unlink()
     result = asyncio.run(library.scan())
     assert (result.missing, result.total) == (1, 1)
@@ -88,3 +105,35 @@ def test_unplugged_disk_keeps_the_library(tmp_path, tools):
     assert asyncio.run(library.scan()).total == 1
     clip.unlink()
     assert asyncio.run(library.scan()).total == 1
+
+
+def test_files_analysed_by_an_earlier_version_are_analysed_again(tmp_path, tools):
+    config = make_config(tmp_path)
+    make_clip(config.media_dir / "B/B.1x01.mkv", 2)
+    db = Database(config.data_dir / "test.db")
+    library = Library(config, db, tools)
+    assert asyncio.run(library.scan()).probed == 1
+    assert asyncio.run(library.scan()).probed == 0
+    media = json.loads(db.one("SELECT media FROM episodes")["media"])
+    del media["video"]["matrix"]
+    db.execute("UPDATE episodes SET media=?", json.dumps(media))
+    assert asyncio.run(library.scan()).probed == 1
+    assert "matrix" in json.loads(db.one("SELECT media FROM episodes")["media"])["video"]
+
+
+def test_a_file_that_could_not_be_read_once_is_tried_again(tmp_path, tools, monkeypatch, caplog):
+    config = make_config(tmp_path)
+    make_clip(tmp_path / "media/Show/S01E01.mkv", 2)
+    library = Library(config, Database(":memory:"), tools)
+
+    async def too_slow(tools, path):
+        raise TimeoutError("no answer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(library_module, "probe", too_slow)
+        for _ in range(2):
+            result = asyncio.run(library.scan())
+            assert (result.total, result.broken) == (0, 1)
+    assert caplog.text.count("Skipping a broken file") == 1          # not again at every scan
+    result = asyncio.run(library.scan())
+    assert (result.total, result.broken) == (1, 0)

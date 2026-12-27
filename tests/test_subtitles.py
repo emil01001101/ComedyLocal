@@ -31,6 +31,16 @@ def test_cp1250_typographic_quotes():
     assert text.parse(data, "ron")[0].text == "„Bună ziua” – și pa"
 
 
+def test_a_damaged_utf8_file_keeps_its_letters():
+    data = srt([(1, 2, "Și țara"), (3, 4, "stric@t"), (5, 6, PHRASE)]).encode().replace(b"@", b"\xc8")
+    assert [cue.text for cue in text.parse(data, "ron")] == ["Și țara", "strict", PHRASE]
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_utf16_without_a_mark(encoding):
+    assert text.parse(srt([(1, 2, "Și țara")]).encode(encoding), "ron") == [text.Cue(1, 2, "Și țara")]
+
+
 def test_ass_is_reduced_to_plain_text():
     source = (
         "[Script Info]\nTitle: x\n\n[Events]\n"

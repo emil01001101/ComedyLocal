@@ -2,12 +2,14 @@
 
 import asyncio
 import os
+import shutil
 import signal
 import time
 
 import pytest
 
-from comedylocal.ffmpeg import choose_encoder
+from comedylocal import station as station_module
+from comedylocal.ffmpeg import Encoder, choose_encoder
 from comedylocal.station import Station
 from comedylocal.stream import channel as channel_module
 from comedylocal.stream import ts
@@ -289,6 +291,77 @@ def test_hls_viewer_expires_without_segment_requests(tools, tmp_path, clips, mon
         await until(lambda: channel.viewer_count == 0, 4)
         assert not channel.hls_open(token)               # only refreshing playlists: not a viewer
         await until(lambda: channel.state == "stopped", 4)
+    scenario(tools, tmp_path, clips, body)
+
+
+def test_invented_hls_viewers_do_not_lock_out_real_ones(tools, tmp_path, clips, monkeypatch):
+    monkeypatch.setattr(channel_module, "MAX_HLS_VIEWERS", 5)
+
+    async def body(station, channel):
+        assert all(channel.hls_open(f"invented-{n}") for n in range(8))
+        assert channel.hls_open("real")
+        assert channel.viewer_count == 5
+    scenario(tools, tmp_path, clips, body)
+
+
+def test_an_emptied_cache_does_not_stop_the_picture(tools, tmp_path, caplog):
+    cues = [(n, n + 0.5, f"Line {n}") for n in range(1, 19)]
+    for number in (1, 2):
+        make_clip(tmp_path / f"media/Show/S01E0{number}.mkv", 20, subtitles=(("eng", cues),))
+
+    async def body(station, channel):
+        player = Player(channel)
+        await until(lambda: channel.splicer.run and channel.splicer.run.tracks.get("eng"))
+        shutil.rmtree(tmp_path / "data/cache")
+        await until(lambda: "No eng subtitles for the rest" in caplog.text)
+        received = len(player.received)
+        await until(lambda: len(player.received) > received + 100_000)
+        assert channel.starts == 1
+        episode = channel.on_air.episode
+        tracks = await channel.preparer.start(episode)               # aired again: made again
+        assert tracks["eng"].events and tracks["eng"].read(tracks["eng"].events[0])
+        await player.leave()
+    scenario(tools, tmp_path, tmp_path / "media", body)
+    assert "unexpected error" not in caplog.text
+
+
+def test_the_disk_may_come_later(tools, tmp_path, clips, monkeypatch):
+    monkeypatch.setattr(station_module, "MEDIA_CHECK_SECONDS", 0.1)
+    (tmp_path / "disk").mkdir()                          # an empty mount point
+
+    async def body(station, channel):
+        assert channel.schedule.at(time.time()) is None
+        player = Player(channel)
+        await asyncio.sleep(0.5)
+        assert not player.received
+        shutil.copytree(clips, tmp_path / "disk", dirs_exist_ok=True)
+        await until(lambda: len(player.received) > 50_000)
+        await player.leave()
+    scenario(tools, tmp_path, tmp_path / "disk", body)
+
+
+def test_a_clock_that_was_wrong_does_not_leave_the_channel_empty(tools, tmp_path, clips):
+    async def body(station, channel):
+        channel.db.execute("UPDATE schedule SET start=start+500000")      # made with a clock far ahead
+        player = Player(channel)
+        await until(lambda: len(player.received) > 50_000)
+        clock = channel.clock
+        channel.clock = lambda: clock() - 500_000                         # set back while watching
+        channel.skip()
+        await until(lambda: channel.starts >= 2 and channel.head and channel.head < clock() - 400_000)
+        size = len(player.received)
+        await until(lambda: len(player.received) > size + 50_000)
+        await player.leave()
+    scenario(tools, tmp_path, clips, body)
+
+
+def test_an_encoder_that_stops_working_is_replaced(tools, tmp_path, clips):
+    async def body(station, channel):
+        channel.encoder = Encoder("vaapi", "h264_vaapi", options=["-no_such_option", "1"])
+        player = Player(channel)
+        await until(lambda: len(player.received) > 50_000)
+        assert channel.encoder.kind == "cpu" and channel.starts == 3
+        await player.leave()
     scenario(tools, tmp_path, clips, body)
 
 

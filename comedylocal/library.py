@@ -161,6 +161,7 @@ def parse_probe(data: dict) -> tuple[float, dict]:
                     "index": stream["index"], "codec": stream.get("codec_name"),
                     "width": stream["width"], "height": stream["height"],
                     "fps": stream.get("avg_frame_rate"), "transfer": stream.get("color_transfer"),
+                    "pixels": stream.get("pix_fmt"), "matrix": stream.get("color_space"),
                 }
             continue
         if kind not in counters:
@@ -204,6 +205,11 @@ def parse_probe(data: dict) -> tuple[float, dict]:
     return duration, {"video": video, "audio": audio, "subtitles": subtitles}
 
 
+def _outdated(row) -> bool:
+    """Analysed by an earlier version, which did not note everything needed now."""
+    return row["status"] == "ok" and "matrix" not in json.loads(row["media"])["video"]
+
+
 async def probe(tools: Tools, path: Path) -> tuple[float, dict]:
     code, out, error = await run([
         tools.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
@@ -226,6 +232,14 @@ class Library:
 
     def path_of(self, relative: str) -> Path:
         return self.config.media_dir / PurePosixPath(relative)
+
+    def available(self) -> bool:
+        """False without the disk or network share. Its empty mount point may well exist."""
+        try:
+            with os.scandir(long_path(self.config.media_dir)) as entries:
+                return any(True for _ in entries)
+        except OSError:
+            return False
 
     async def scan(self) -> ScanResult:
         """Bring the database up to date; only new or changed files are probed."""
@@ -262,8 +276,10 @@ class Library:
                         status = "ignored"
                 except (ValueError, OSError) as exc:
                     status, error = "broken", str(exc)
-                    result.broken += 1
-                    log.warning("Skipping a broken file: %s (%s)", item.relative, error)
+                    before = known.get(item.relative)
+                    again = self.last_result and before and before["status"] == "broken"
+                    log.log(logging.DEBUG if again else logging.WARNING,
+                            "Skipping a broken file: %s (%s)", item.relative, error)
                 result.probed += 1
                 name = item.name
                 self.db.execute(
@@ -281,7 +297,9 @@ class Library:
             item for item in found
             if item.relative not in known
             or known[item.relative]["signature"] != item.signature
-            or known[item.relative]["status"] == "missing"
+            # "broken" may have been a disk or a network share that did not answer in time.
+            or known[item.relative]["status"] in ("missing", "broken")
+            or _outdated(known[item.relative])
         ]
         await asyncio.gather(*(examine(item) for item in changed))
 
@@ -293,6 +311,7 @@ class Library:
         row = self.db.one(
             "SELECT COUNT(*) AS total, COUNT(DISTINCT series) AS series FROM episodes WHERE status='ok'"
         )
+        result.broken = self.db.one("SELECT COUNT(*) AS n FROM episodes WHERE status='broken'")["n"]
         result.total, result.series = row["total"], row["series"]
         result.finished_at = time.time()
         log.info(

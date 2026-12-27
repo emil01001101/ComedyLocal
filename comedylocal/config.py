@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -11,7 +12,7 @@ from typing import Any
 from . import languages
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
-ENCODERS = ("auto", "nvenc", "qsv", "vaapi", "amf", "cpu")
+ENCODERS = ("auto", "nvenc", "qsv", "vaapi", "amf", "v4l2m2m", "cpu")
 X264_PRESETS = (
     "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
 )
@@ -124,6 +125,10 @@ class Config:
     def data_dir(self) -> Path:
         return self.resolve(self.server.data_dir)
 
+    @property
+    def database(self) -> Path:
+        return self.data_dir / "comedylocal.db"
+
 
 SECTIONS = [f.name for f in fields(Config) if f.name != "base_dir"]
 
@@ -136,6 +141,8 @@ def _check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
     elif isinstance(default, (int, float)):
         # TOML "48" and "48.0" are both fine wherever the value makes sense.
         if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(f"{where}: expected a number, got {value!r}")
+        elif not math.isfinite(value):
             errors.append(f"{where}: expected a number, got {value!r}")
         elif isinstance(default, int) and value == int(value):
             return int(value)
@@ -199,7 +206,8 @@ def _validate(config: Config, errors: list[str]) -> None:
 
     if not config.library.media_dir:
         errors.append("[library] media_dir: set the folder that contains your shows")
-    elif not config.media_dir.is_dir():
+    # After the first run it is probably a disk that is not connected yet: the server waits for it.
+    elif not config.media_dir.is_dir() and not config.database.exists():
         errors.append(f"[library] media_dir: folder not found: {config.media_dir}")
     between("[library] rescan_minutes", config.library.rescan_minutes, 0, 100_000)
     between("[server] port", config.server.port, 1, 65535)
@@ -264,8 +272,7 @@ def _validate(config: Config, errors: list[str]) -> None:
 
 def load(path: Path, media_dir: str | None = None) -> Config:
     try:
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
+        data = tomllib.loads(path.read_bytes().decode("utf-8-sig"))      # Notepad may add a BOM
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(
             f"{path} is not valid TOML: {exc}\n"
@@ -273,6 +280,6 @@ def load(path: Path, media_dir: str | None = None) -> Config:
         ) from None
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}") from None
-    if media_dir:
-        data.setdefault("library", {})["media_dir"] = media_dir
+    if media_dir and isinstance(data.setdefault("library", {}), dict):
+        data["library"]["media_dir"] = media_dir
     return from_dict(data, path.resolve().parent)
