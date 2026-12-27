@@ -11,10 +11,10 @@ ROOT = Path(__file__).parent.parent
 
 def test_example_matches_the_defaults(tmp_path):
     data = tomllib.loads((ROOT / "comedylocal/config.example.toml").read_text(encoding="utf-8"))
-    data["library"]["media_dir"] = str(tmp_path)
+    data["library"]["media_dirs"] = [str(tmp_path)]
     loaded = config.from_dict(data, tmp_path)
     default = config.Config(base_dir=tmp_path)
-    default.library.media_dir = str(tmp_path)
+    default.library.media_dirs = [str(tmp_path)]
     assert loaded == default
     for section in config.SECTIONS:  # and every option is documented
         assert set(data[section]) == set(vars(getattr(default, section)))
@@ -38,7 +38,7 @@ def test_wrong_types_and_unknown_options(tmp_path):
 
 def test_missing_media_folder(tmp_path):
     with pytest.raises(config.ConfigError, match="folder not found"):
-        make_config(tmp_path, library={"media_dir": str(tmp_path / "nope")})
+        make_config(tmp_path, library={"media_dirs": [str(tmp_path / "nope")]})
 
 
 def test_languages_are_normalised(tmp_path):
@@ -66,7 +66,35 @@ def test_the_picture_is_never_larger_than_full_hd(tmp_path):
 def test_a_file_saved_by_notepad(tmp_path):
     file = tmp_path / "config.toml"
     file.write_bytes(b"\xef\xbb\xbf[library]\r\nmedia_dir = '.'\r\n")
-    assert config.load(file).media_dir.resolve() == tmp_path.resolve()
+    assert [f.resolve() for f in config.load(file).media_dirs] == [tmp_path.resolve()]
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("media_dirs = ['one', 'two']", ["one", "two"]),
+    ("media_dirs = [\n  'one',\n  'two',\n]", ["one", "two"]),
+    ("media_dirs = 'one'", ["one"]),
+    ("media_dir = 'one'", ["one"]),                          # a file of an earlier version
+    ("media_dir = 'one'\nmedia_dirs = ['two']", ["one", "two"]),
+    ("media_dir = ''\nmedia_dirs = ['two']", ["two"]),
+])
+def test_several_media_folders(tmp_path, line, expected):
+    for name in ("one", "two", "three"):
+        (tmp_path / name).mkdir()
+    file = tmp_path / "config.toml"
+    file.write_text(f"[library]\n{line}\n", encoding="utf-8")
+    assert config.load(file).media_dirs == [tmp_path / name for name in expected]
+    assert config.load(file, ["three"]).media_dirs == [tmp_path / "three"]
+
+
+@pytest.mark.parametrize("folders, message", [
+    ([], "set the folder"), ([""], "set the folder"), (["one", "nope"], "folder not found: .*nope"),
+    (["one", "one/../one"], "listed twice"), (["one", "one/sub"], "sub is inside .*one; list only one"),
+    (["one/sub", "one"], "sub is inside .*one; list only one"), ([5], "expected a list of texts"),
+])
+def test_wrong_media_folders(tmp_path, folders, message):
+    (tmp_path / "one/sub").mkdir(parents=True)
+    with pytest.raises(config.ConfigError, match=message):
+        config.from_dict({"library": {"media_dirs": folders}}, tmp_path)
 
 
 @pytest.mark.parametrize("content", ["[server]\nport = inf", "[server]\nport = nan", "library = 5"])

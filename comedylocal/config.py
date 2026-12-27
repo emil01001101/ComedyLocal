@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -24,7 +25,7 @@ class ConfigError(Exception):
 
 @dataclass
 class LibraryConfig:
-    media_dir: str = ""
+    media_dirs: list[str] = field(default_factory=list)
     rescan_minutes: int = 30
     watch_seconds: float = 60
     exclude: list[str] = field(default_factory=list)
@@ -137,8 +138,8 @@ class Config:
         return path if path.is_absolute() else self.base_dir / path
 
     @property
-    def media_dir(self) -> Path:
-        return self.resolve(self.library.media_dir)
+    def media_dirs(self) -> list[Path]:
+        return [self.resolve(folder) for folder in self.library.media_dirs]
 
     @property
     def data_dir(self) -> Path:
@@ -183,14 +184,27 @@ def check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
     elif isinstance(default, list):
         if isinstance(value, list) and all(isinstance(v, str) and _is_text(v) for v in value):
             return [v.strip() for v in value]
-        errors.append(f'{where}: expected a list of texts, e.g. ["ron", "eng"]')
+        errors.append(f'{where}: expected a list of texts, e.g. ["one", "two"]')
     return default
+
+
+def _media_dirs(library: dict[str, Any]) -> dict[str, Any]:
+    """Both ``media_dirs`` and ``media_dir``, its name when there was only one folder, may
+    hold one folder or a list."""
+    folders: list[Any] = []
+    for name in ("media_dir", "media_dirs"):
+        value = library.get(name, [])
+        folders += value if isinstance(value, list) else [value]
+    return {**{k: v for k, v in library.items() if k != "media_dir"},
+            "media_dirs": [f for f in folders if f != ""]}
 
 
 def from_dict(data: dict[str, Any], base_dir: Path) -> Config:
     """Build a validated Config; raises ConfigError listing every problem."""
     errors: list[str] = []
     config = Config(base_dir=base_dir)
+    if isinstance(data.get("library"), dict):
+        data = {**data, "library": _media_dirs(data["library"])}
     for section_name, content in data.items():
         if section_name not in SECTIONS:
             errors.append(f"[{section_name}]: unknown section (known: {', '.join(SECTIONS)})")
@@ -232,11 +246,23 @@ def validate(config: Config, errors: list[str]) -> None:
             errors.append(f'{where}: unknown language "{value}" (use codes such as "ron", "eng")')
         return code or value
 
-    if not config.library.media_dir:
-        errors.append("[library] media_dir: set the folder that contains your shows")
+    if not config.library.media_dirs:
+        errors.append("[library] media_dirs: set the folder or folders that contain your shows")
     # After the first run it is probably a disk that is not connected yet: the server waits for it.
-    elif not config.media_dir.is_dir() and not config.database.exists():
-        errors.append(f"[library] media_dir: folder not found: {config.media_dir}")
+    elif not config.database.exists():
+        for folder in config.media_dirs:
+            if not folder.is_dir():
+                errors.append(f"[library] media_dirs: folder not found: {folder}")
+    seen: list[tuple[Path, Path]] = []
+    for folder in config.media_dirs:
+        this = Path(os.path.normcase(os.path.abspath(folder)))
+        for that, other in seen:
+            if this == that:
+                errors.append(f"[library] media_dirs: listed twice: {folder}")
+            elif this in that.parents or that in this.parents:
+                inner, outer = (folder, other) if that in this.parents else (other, folder)
+                errors.append(f"[library] media_dirs: {inner} is inside {outer}; list only one of them")
+        seen.append((this, folder))
     between("[library] rescan_minutes", config.library.rescan_minutes, 0, 100_000)
     if config.library.watch_seconds:
         between("[library] watch_seconds", config.library.watch_seconds, 1, 86400)
@@ -307,16 +333,17 @@ def validate(config: Config, errors: list[str]) -> None:
     between("[ffmpeg] buffer_seconds", config.ffmpeg.buffer_seconds, 2, 30)
 
 
-def load(path: Path, media_dir: str | None = None) -> Config:
+def load(path: Path, media_dirs: list[str] | None = None) -> Config:
     try:
         data = tomllib.loads(path.read_bytes().decode("utf-8-sig"))      # Notepad may add a BOM
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(
             f"{path} is not valid TOML: {exc}\n"
-            "  Hint: Windows paths need single quotes, e.g. media_dir = 'D:\\Series'"
+            "  Hint: Windows paths need single quotes, e.g. media_dirs = ['D:\\Series']"
         ) from None
     except (OSError, ValueError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}") from None
-    if media_dir and isinstance(data.setdefault("library", {}), dict):
-        data["library"]["media_dir"] = media_dir
+    if media_dirs and isinstance(data.setdefault("library", {}), dict):
+        data["library"].pop("media_dir", None)
+        data["library"]["media_dirs"] = media_dirs
     return from_dict(data, path.resolve().parent)

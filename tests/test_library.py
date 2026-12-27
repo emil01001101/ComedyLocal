@@ -61,7 +61,7 @@ def test_extras_by_name(name, kind):
 
 def test_scan(tmp_path, tools):
     config = make_config(tmp_path)
-    media = config.media_dir
+    media = config.media_dirs[0]
     first = make_clip(
         media / "Știri și Glume/Season 01/Show.S01E01.mkv", 2, audio=(("ron", 440), ("eng", 880), (None, 200)),
         subtitles=(("eng", [(0, 1, "Hello")]),),
@@ -100,16 +100,61 @@ def test_scan(tmp_path, tools):
 
 def test_unplugged_disk_keeps_the_library(tmp_path, tools):
     config = make_config(tmp_path)
-    clip = make_clip(config.media_dir / "A/A.S01E01.mkv", 1.5)
+    clip = make_clip(config.media_dirs[0] / "A/A.S01E01.mkv", 1.5)
     library = Library(config, Database(":memory:"), tools)
     assert asyncio.run(library.scan()).total == 1
     clip.unlink()
     assert asyncio.run(library.scan()).total == 1
 
 
+def test_several_folders(tmp_path, tools, caplog):
+    one, two = tmp_path / "one", tmp_path / "two"
+    make_clip(one / "A/A.S01E01.mkv", 1.5)
+    make_clip(one / "B/B.S01E01.mkv", 1.5)
+    make_clip(two / "A/A.S01E02.mkv", 1.5)                   # a show spread over two disks
+    make_clip(two / "B/B.S01E01.mkv", 3)                     # the same file name on both
+    make_clip(two / "C/C.S01E01.mkv", 1.5)
+    config = make_config(tmp_path, library={"media_dirs": [str(one), str(two)]})
+    db = Database(":memory:")
+    library = Library(config, db, tools)
+
+    def scan():
+        result = asyncio.run(library.scan())
+        rows = db.query("SELECT path FROM episodes WHERE status='ok' ORDER BY path")
+        return result, [row["path"] for row in rows]
+
+    everything = ["A/A.S01E01.mkv", "A/A.S01E02.mkv", "B/B.S01E01.mkv", "C/C.S01E01.mkv"]
+    result, paths = scan()
+    assert (result.total, result.series, result.away, paths) == (4, 3, [], everything)
+    assert library.path_of("A/A.S01E02.mkv") == two / "A/A.S01E02.mkv"
+    assert library.path_of("B/B.S01E01.mkv") == one / "B/B.S01E01.mkv"       # the first one counts
+    assert db.one("SELECT duration FROM episodes WHERE series='B'")["duration"] < 2
+
+    two.rename(tmp_path / "unplugged")                       # one disk away: the other goes on
+    assert library.available() and library.look() != library.scanned
+    result, paths = scan()
+    assert (result.away, result.missing, paths) == ([two], 2, ["A/A.S01E01.mkv", "B/B.S01E01.mkv"])
+    scan()
+    assert caplog.text.count("Media folder missing or empty") == 1
+
+    (tmp_path / "unplugged").rename(two)
+    result, paths = scan()
+    assert (result.away, result.returned, paths) == ([], 2, everything)
+
+    (two / "C").rename(one / "C")                            # moved to the other disk: the same show
+    assert library.look() != library.scanned
+    result, paths = scan()
+    assert (result.probed, result.missing, paths) == (0, 0, everything)
+    assert library.path_of("C/C.S01E01.mkv") == one / "C/C.S01E01.mkv"
+
+    one.rename(tmp_path / "away1")
+    two.rename(tmp_path / "away2")
+    assert not library.available() and library.look() is None
+
+
 def test_files_analysed_by_an_earlier_version_are_analysed_again(tmp_path, tools):
     config = make_config(tmp_path)
-    make_clip(config.media_dir / "B/B.1x01.mkv", 2)
+    make_clip(config.media_dirs[0] / "B/B.1x01.mkv", 2)
     db = Database(config.data_dir / "test.db")
     library = Library(config, db, tools)
     assert asyncio.run(library.scan()).probed == 1

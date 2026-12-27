@@ -77,7 +77,7 @@ def make_config(tmp_path: Path, **sections) -> config_module.Config:
     media = tmp_path / "media"
     media.mkdir(exist_ok=True)
     data = {
-        "library": {"media_dir": str(media)},
+        "library": {"media_dirs": [str(media)]},
         "server": {"data_dir": str(tmp_path / "data")},
         "video": {"width": 640, "height": 360, "bitrate_kbps": 800, "encoder": "cpu",
                   "x264_preset": "ultrafast"},

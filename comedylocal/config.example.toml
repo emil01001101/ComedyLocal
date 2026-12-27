@@ -3,10 +3,15 @@
 # Relative paths are resolved from the folder that contains this file.
 
 [library]
-# Folder with your shows. Every direct subfolder is one show.
-# Windows: use single quotes, e.g. 'D:\Series'   Linux: "/media/series"
-media_dir = ""
-# Rescan the folder every N minutes (0 = only at startup and on demand).
+# The folders with your shows: one or more, on any disk or network share. Every direct
+# subfolder is one show; the seasons of a show may be spread over several of the folders.
+# Write each folder in single quotes, with a comma after it:
+#   media_dirs = [
+#       '/media/series',
+#       'D:\Series',
+#   ]
+media_dirs = []
+# Rescan the folders every N minutes (0 = only at startup and on demand).
 rescan_minutes = 30
 # In between, look every N seconds whether files were added, changed or removed, and
 # rescan as soon as they are completely copied (0 = off).

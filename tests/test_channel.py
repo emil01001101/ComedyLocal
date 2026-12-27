@@ -29,7 +29,7 @@ def clips(tmp_path_factory):
 
 async def open_station(tools, tmp_path, clips, **sections) -> Station:
     sections.setdefault("channel", {}).setdefault("idle_timeout", 1)
-    sections["library"] = {"media_dir": str(clips), **sections.get("library", {})}
+    sections["library"] = {"media_dirs": [str(clips)], **sections.get("library", {})}
     config = make_config(tmp_path, **sections)
     station = Station(config, tools, await choose_encoder(tools, config.video))
     station.start()
@@ -129,7 +129,7 @@ def test_a_new_viewer_within_the_waiting_time_keeps_the_process(tools, tmp_path,
 
 def test_a_viewer_during_the_very_first_scan_does_not_wait_long(tools, tmp_path, clips):
     async def go():
-        config = make_config(tmp_path, library={"media_dir": str(clips)})
+        config = make_config(tmp_path, library={"media_dirs": [str(clips)]})
         station = Station(config, tools, await choose_encoder(tools, config.video))
         channel = next(iter(station.channels.values()))
         try:

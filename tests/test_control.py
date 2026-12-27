@@ -43,7 +43,7 @@ def test_page_settings_survive_a_restart_until_the_file_changes(tmp_path):
 
 
 @pytest.mark.parametrize("wrong", [
-    [], {"server": {"port": 1}}, {"library": {"media_dir": "/"}}, {"library": ["exclude"]},
+    [], {"server": {"port": 1}}, {"library": {"media_dirs": ["/"]}}, {"library": ["exclude"]},
     {"schedule": {"block_size": 0}}, {"schedule": {"block_size": "4"}}, {"schedule": {"order": "x"}},
     {"library": {"exclude": [1]}}, {"logo": {"corner": None}}, {"banner": {"text": "x" * 500}},
     {"library": {"exclude": ["x"] * 10_001}}, {"banner": {"text": "Hi \ud800"}},
@@ -331,3 +331,57 @@ def test_every_part_the_script_uses_is_on_the_page():
     used = set(re.findall(r'\$\("([\w-]+)"\)', script)) | set(re.findall(r'\b(?:text|say)\("([\w-]+)"', script))
     ids = re.findall(r'\bid="([\w-]+)"', page)
     assert used <= set(ids) and len(ids) == len(set(ids))
+
+
+def test_one_of_two_disks_goes_away_while_watching(tools, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    make_clip(one / "A/1.mkv", 4, subtitles=(("eng", [(0, 3, "Hello")]),))
+    make_clip(two / "B/1.mkv", 4, subtitles=(("eng", [(0, 3, "Hello")]),))
+
+    async def body(station, channel):
+        player = Player(channel)
+        await until(lambda: channel.on_air and channel.on_air.episode.series == "B" and player.received, 15)
+        two.rename(tmp_path / "unplugged")
+        await station.rescan()
+        await until(lambda: channel.on_air.episode.series == "A", 15)
+        size = len(player.received)
+        await until(lambda: len(player.received) > size + 50_000, 15)
+        assert any(e["text"] == "1 of the 2 media folders missing or empty" for e in station.journal.latest())
+        assert not any(str(tmp_path) in e["text"] for e in station.journal.latest())
+        (tmp_path / "unplugged").rename(two)
+        await station.rescan()
+        await until(lambda: channel.on_air.episode.series == "B", 20)
+        assert station.journal.latest() and not player.task.done()
+        await player.leave()
+    scenario(tools, tmp_path, one, body,
+             library={"media_dirs": [str(one), str(two)], "watch_seconds": 0}, schedule={"block_size": 1})
+
+
+def test_the_shows_of_an_added_folder_are_aired_soon(tools, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    for name in ("A/1", "A/2"):
+        make_clip(one / f"{name}.mkv", 3)
+    make_clip(two / "B/1.mkv", 3)
+    unplugged = two.rename(tmp_path / "unplugged")
+
+    async def soon(channel):
+        await until(lambda: channel.schedule.at(channel.clock()))
+        return {item.episode.series for item in channel.schedule.upcoming(channel.clock(), 8)}
+
+    async def first(station, channel):
+        await station.rescan()
+        assert await soon(channel) == {"A"}
+
+    async def second(station, channel):
+        await station.rescan()                               # its disk is not there yet
+        assert await soon(channel) == {"A"}
+        unplugged.rename(two)
+        await station.rescan()
+        assert await soon(channel) == {"A", "B"}
+        planned = [item.id for item in channel.schedule.upcoming(0, 100)]
+        await station.rescan()                               # only once, not at every scan
+        assert [item.id for item in channel.schedule.upcoming(0, 100)] == planned
+
+    options = {"watch_seconds": 0}
+    scenario(tools, tmp_path, one, first, library=options)
+    scenario(tools, tmp_path, one, second, library={**options, "media_dirs": [str(one), str(two)]})

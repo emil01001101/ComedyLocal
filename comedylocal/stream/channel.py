@@ -239,11 +239,11 @@ class Channel(Live):
                     # The first schedule begins after the scan, so later than this moment.
                     self.head = self.clock()
                     continue
-                source = self.library.path_of(item.episode.path)
+                source = await asyncio.to_thread(self.library.path_of, item.episode.path)
                 if not await asyncio.to_thread(long_path(source).is_file):
                     if not await asyncio.to_thread(self.library.available):
-                        self.state = "media folder unavailable"
-                        self._report("The media folder is not available", logging.ERROR)
+                        self.state = "media folders unavailable"
+                        self._report("The media folders are not available", logging.ERROR)
                         await asyncio.sleep(5)
                         continue
                     log.warning("%s: %s is gone, moving on", self.id, item.episode.path)
@@ -253,7 +253,7 @@ class Channel(Live):
                     self.schedule.refresh(self.head)
                     continue
 
-                problem = await self._air(item)
+                problem = await self._air(item, source)
                 reason = self._interrupted()
                 if reason == "restart":
                     continue
@@ -285,7 +285,7 @@ class Channel(Live):
                 log.exception("%s: unexpected error, trying again", self.id)
                 await asyncio.sleep(2)
 
-    async def _air(self, item: Item) -> str | None:
+    async def _air(self, item: Item, source: Path) -> str | None:
         """Send (the rest of) one episode; returns what went wrong, if anything."""
         start = self.head
         position = max(0.0, round((start - item.start) * self.config.video.fps) / self.config.video.fps)
@@ -311,7 +311,7 @@ class Channel(Live):
             self.banner.overlay, item, following[0].episode, position, config) if following else None
         burst = self.config.ffmpeg.buffer_seconds + self.clock() - start
         args = command.build(
-            config, self.tools, encoder, self.library.path_of(episode.path), episode.media,
+            config, self.tools, encoder, source, episode.media,
             position, remaining, burst, logo, burn, banner,
         )
         log.info("%s: %s from %.1f s", self.id, episode.path, position)

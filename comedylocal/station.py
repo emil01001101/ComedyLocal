@@ -11,7 +11,7 @@ from .db import Database
 from .ffmpeg import Encoder, Tools, choose_encoder, discover
 from .guide_channel import GuideChannel
 from .journal import Journal
-from .library import Library
+from .library import Library, ScanResult
 from .settings import Settings
 from .stream.channel import Channel
 from .stream.live import Live
@@ -84,35 +84,50 @@ class Station:
             if before and result.total != before.total:
                 difference = result.total - before.total
                 self.journal.add(f"{abs(difference)} {'new' if difference > 0 else 'fewer'} episodes in the library")
+            away, folders = len(result.away), len(self.config.media_dirs)
+            if away != (len(before.away) if before else 0) and away < folders:    # all: _scan_regularly
+                self.journal.add(
+                    f"{away} of the {folders} media folders missing or empty" if away
+                    else "All the media folders are available", warning=away > 0)
             for channel in self.channels.values():
-                if result.returned:
-                    channel.replan()                 # they go on where they were, not in two days
+                if self._new_folders(channel, result) or result.returned:
+                    channel.replan()                 # on air after the present block, not in two days
                 else:
                     channel.refresh()
         except OSError as exc:
-            log.error("The media folder cannot be read: %s", exc)
-            self.journal.add("The media folder cannot be read", warning=True)
+            log.error("The media folders cannot be read: %s", exc)
+            self.journal.add("The media folders cannot be read", warning=True)
         except Exception:
             log.exception("The library scan failed")
+
+    def _new_folders(self, channel: Channel, result: ScanResult) -> bool:
+        """True the first time that something is found in a folder added to the settings."""
+        folders = [str(folder) for folder in self.config.media_dirs]
+        away = {str(folder) for folder in result.away}
+        known = self.db.get_state(channel.id, "folders", [])
+        seen = [folder for folder in folders if folder in known or folder not in away]
+        if seen != known:
+            self.db.set_state(channel.id, "folders", seen)
+        return not set(seen) <= set(known)
 
     async def _scan_regularly(self) -> None:
         minutes = self.config.library.rescan_minutes
         while True:
             await asyncio.shield(self.rescan())
             if not await asyncio.to_thread(self.library.available):
-                log.warning("The media folder is missing or empty; waiting for it")
-                self.journal.add("The media folder is missing or empty; waiting for it", warning=True)
+                log.warning("The media folders are missing or empty; waiting for them")
+                self.journal.add("The media folders are missing or empty; waiting for them", warning=True)
                 while not await asyncio.to_thread(self.library.available):
                     await asyncio.sleep(MEDIA_CHECK_SECONDS)
-                log.info("The media folder is back")
-                self.journal.add("The media folder is back")
+                log.info("A media folder is back")
+                self.journal.add("A media folder is back")
             elif minutes or self.config.library.watch_seconds:
                 await self._wait_for_changes(minutes * 60)
             else:
                 return
 
     async def _wait_for_changes(self, limit: float) -> None:
-        """Return when the folder has changed and is quiet again, so that files still being
+        """Return when the folders have changed and are quiet again, so that files still being
         copied are left alone; at the latest after ``limit`` seconds (0 = no limit)."""
         end = time.monotonic() + limit if limit else float("inf")
         pause = self.config.library.watch_seconds or float("inf")
@@ -126,7 +141,7 @@ class Station:
             started = time.monotonic()
             current = await asyncio.to_thread(self.library.look)
             if current != self.library.scanned and current == previous:
-                log.info("The media folder has changed")
+                log.info("The media folders have changed")
                 return
             previous = current
             # A big library on a slow network share is not looked at all the time.

@@ -1,6 +1,6 @@
 # ComedyLocal
 
-Your own comedy TV channel at home. Put your shows in a folder, start one command, and every
+Your own comedy TV channel at home. Put your shows in one or more folders, start one command, and every
 IPTV player on the local network gets a live channel with a programme guide and a logo.
 
 It is a **live channel, not video on demand**: everybody sees the same thing at the same moment.
@@ -83,6 +83,21 @@ Series/
   `.ro` `.ron` `.rum` `.en` `.eng`. UTF-8, Windows-1250 and ISO-8859-2 are recognised.
 - Subtitles inside the video also work, both text and pictures (Blu-ray, DVD).
 
+**More than one folder or disk?** List them all in `config.toml`:
+
+```toml
+[library]
+media_dirs = [
+    '/media/disk1/Series',
+    '/media/disk2/Comedy',
+]
+```
+
+All of them feed the same channel. The seasons of a show can be spread over several folders, as long as
+the show's own folder has the same name everywhere. If a file with the same path is in two of them, the
+first one counts. A listed folder must not be inside another one. Restart the server after changing the
+list; the guide is then planned again, and the shows of an added folder take their turn in the order of shows.
+
 Your files are only ever read, never changed.
 
 ## Install on Linux
@@ -101,7 +116,9 @@ git clone https://github.com/emil01001101/ComedyLocal.git && cd ComedyLocal
 ./start.sh --media "/media/series"
 ```
 
-The first start prepares a private Python environment, creates `config.toml` with your folder,
+Repeat `--media` for more folders: `--media "/media/disk1" --media "/media/disk2"`.
+
+The first start prepares a private Python environment, creates `config.toml` with your folders,
 reads the library and prints the address to use. Afterwards `./start.sh` is enough. If you
 prefer to manage Python yourself:
 
@@ -139,7 +156,7 @@ cd C:\ComedyLocal
 ```
 
 Afterwards a double click on `start.bat` is enough. In `config.toml`, write Windows paths in
-**single** quotes: `media_dir = 'D:\Series'`. If FFmpeg is not in PATH, set the full paths of
+**single** quotes: `media_dirs = ['D:\Series', 'E:\Comedy']`. If FFmpeg is not in PATH, set the full paths of
 `ffmpeg.exe` and `ffprobe.exe` under `[ffmpeg]`.
 
 **Start with the computer:** open PowerShell with *Run as administrator* and run this once:
@@ -161,9 +178,9 @@ Once started, the server needs nobody, on any system:
 
 | What happens | What the server does |
 | --- | --- |
-| New, changed or deleted files | It looks at the folder every minute and updates the schedule and the guide, once a file is no longer growing. |
+| New, changed or deleted files | It looks at the folders every minute and updates the schedule and the guide, once a file is no longer growing. |
 | The computer is too slow for the picture | The picture is made simpler or smaller, step by step, and full quality is tried again later. |
-| The disk or network share is missing, at startup or later | It waits, checks every 15 seconds and goes on when it is back. |
+| The disk or network share is missing, at startup or later | It waits, checks every 15 seconds and goes on when it is back. With several folders, the shows on the others are aired meanwhile. |
 | A damaged file | It is skipped, and tried again at the next scan. |
 | FFmpeg crashes or hangs | It is restarted at the same second; after three failures the next episode follows. |
 | The graphics encoder stops working | Another encoder is chosen, at worst the processor. |
@@ -270,7 +287,7 @@ The ones you are most likely to want:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `[library] media_dir` | – | Folder with the shows |
+| `[library] media_dirs` | – | Folders with the shows, one or more |
 | `[library] exclude` | `[]` | Shows never to air |
 | `[library] watch_seconds` | `60` | How often to look for new files; `0` turns it off |
 | `[channel] mode` | `"live"` | `"pause"` freezes the channel while nobody is watching |

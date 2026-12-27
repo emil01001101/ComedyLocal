@@ -1,4 +1,4 @@
-"""Scanning the media folder and probing files with ffprobe."""
+"""Scanning the media folders and probing files with ffprobe."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ MAX_EXTRA_SECONDS = 300
 @dataclass
 class Found:
     """A video file seen on disk."""
+    folder: Path                       # the media folder that holds it
     relative: str
     series: str
     name: naming.EpisodeName
@@ -43,6 +44,7 @@ class ScanResult:
     missing: int = 0
     returned: int = 0
     series: int = 0
+    away: list[Path] = field(default_factory=list)         # folders that are missing or empty
     finished_at: float = field(default_factory=time.time)
 
 
@@ -55,6 +57,17 @@ def long_path(path: Path) -> Path:
     if text.startswith("\\\\"):
         return Path("\\\\?\\UNC\\" + text[2:])
     return Path("\\\\?\\" + text)
+
+
+def locate(folders: list[Path], relative: str) -> Path:
+    """An episode is known by its path inside the media folder, whichever holds it: a show can
+    be moved to another disk. If several do, the first one counts."""
+    files = [folder / PurePosixPath(relative) for folder in folders]
+    if len(files) > 1:
+        for file in files:
+            if long_path(file).is_file():
+                return file
+    return files[0]
 
 
 def _storable(name: str) -> bool:
@@ -99,10 +112,24 @@ def _sidecars(path: Path, listing: dict[Path, list[os.DirEntry]]) -> list[dict]:
     return sorted(result, key=lambda s: s["file"])
 
 
-def walk(media_dir: Path, include_specials: bool, quiet: bool = False) -> list[Found]:
-    """List every candidate episode. Raises OSError if the folder is unreadable."""
+def walk(media_dirs: list[Path], include_specials: bool, quiet: bool = False) -> list[Found]:
+    """List every candidate episode. Raises OSError if none of the folders can be read."""
+    found: dict[str, Found] = {}
+    failures = []
+    for folder in media_dirs:
+        try:
+            for item in _walk(folder, include_specials, quiet):
+                found.setdefault(item.relative, item)
+        except OSError as exc:                       # the other disks go on
+            failures.append(exc)
+    if len(failures) == len(media_dirs):
+        raise failures[0]
+    return list(found.values())
+
+
+def _walk(folder_of_shows: Path, include_specials: bool, quiet: bool) -> list[Found]:
     found: list[Found] = []
-    media_dir = long_path(media_dir)
+    media_dir = long_path(folder_of_shows)
     shows = [e for e in os.scandir(media_dir) if e.is_dir() and not e.name.startswith((".", "$", "@"))]
     for show in sorted(shows, key=lambda e: naming.natural_key(e.name)):
         listing: dict[Path, list[os.DirEntry]] = {}
@@ -143,7 +170,7 @@ def walk(media_dir: Path, include_specials: bool, quiet: bool = False) -> list[F
                 sidecars = _sidecars(path, listing)
                 stamps = "|".join(f"{s['file']}={s['stamp']}" for s in sidecars)
                 found.append(Found(
-                    str(relative), show.name, name, f"{info.st_size}:{info.st_mtime_ns}|{stamps}",
+                    folder_of_shows, str(relative), show.name, name, f"{info.st_size}:{info.st_mtime_ns}|{stamps}",
                     sidecars, kind == "maybe",
                 ))
     return found
@@ -151,7 +178,7 @@ def walk(media_dir: Path, include_specials: bool, quiet: bool = False) -> list[F
 
 def fingerprint(found: list[Found]) -> int:
     """Changes whenever a file is added, removed, or still growing."""
-    return hash(frozenset((item.relative, item.signature) for item in found))
+    return hash(frozenset((item.folder, item.relative, item.signature) for item in found))
 
 
 def parse_probe(data: dict) -> tuple[float, dict]:
@@ -236,24 +263,33 @@ class Library:
         self.tools = tools
         self.scanning = False
         self.last_result: ScanResult | None = None
-        self.scanned: int | None = None              # fingerprint of the folder at the last scan
+        self.scanned: int | None = None              # fingerprint of the folders at the last scan
         self._lock = asyncio.Lock()
+        self._away: list[Path] = []
 
     def path_of(self, relative: str) -> Path:
-        return self.config.media_dir / PurePosixPath(relative)
+        """Looks at the disks, so not for the event loop."""
+        return locate(self.config.media_dirs, relative)
+
+    def away(self) -> list[Path]:
+        """The folders whose disk or network share is absent. An empty mount point may well exist."""
+        def empty(folder: Path) -> bool:
+            try:
+                with os.scandir(long_path(folder)) as entries:
+                    return not any(True for _ in entries)
+            except OSError:
+                return True
+
+        return [folder for folder in self.config.media_dirs if empty(folder)]
 
     def available(self) -> bool:
-        """False without the disk or network share. Its empty mount point may well exist."""
-        try:
-            with os.scandir(long_path(self.config.media_dir)) as entries:
-                return any(True for _ in entries)
-        except OSError:
-            return False
+        """False if there is nothing to air from: every folder is away."""
+        return len(self.away()) < len(self.config.media_dirs)
 
     def look(self) -> int | None:
-        """The fingerprint of the folder right now, without opening any file."""
+        """The fingerprint of the folders right now, without opening any file."""
         try:
-            return fingerprint(walk(self.config.media_dir, self.config.library.include_specials, quiet=True))
+            return fingerprint(walk(self.config.media_dirs, self.config.library.include_specials, quiet=True))
         except OSError:
             return None
 
@@ -277,14 +313,22 @@ class Library:
     async def _scan(self) -> ScanResult:
         result = ScanResult()
         started = time.monotonic()
+        away = await asyncio.to_thread(self.away)
+        for folder in away:
+            if folder not in self._away:
+                log.warning("Media folder missing or empty: %s", folder)
+        for folder in self._away:
+            if folder not in away:
+                log.info("Media folder is back: %s", folder)
+        self._away = result.away = away
         found = await asyncio.to_thread(
-            walk, self.config.media_dir, self.config.library.include_specials
+            walk, self.config.media_dirs, self.config.library.include_specials
         )
         self.scanned = fingerprint(found)
         known = {row["path"]: row for row in self.db.query("SELECT * FROM episodes")}
         if not found and any(row["status"] == "ok" for row in known.values()):
             # Most likely an unplugged disk or an unmounted share.
-            log.warning("The media folder looks empty; keeping the existing library untouched")
+            log.warning("The media folders look empty; keeping the existing library untouched")
             result.total = sum(row["status"] == "ok" for row in known.values())
             return result
 
@@ -294,7 +338,7 @@ class Library:
             async with limit:
                 error, duration, media, status = None, 0.0, {}, "ok"
                 try:
-                    duration, media = await probe(self.tools, self.path_of(item.relative))
+                    duration, media = await probe(self.tools, item.folder / PurePosixPath(item.relative))
                     media["sidecars"] = item.sidecars
                     if item.maybe_extra and duration < MAX_EXTRA_SECONDS:
                         status = "ignored"

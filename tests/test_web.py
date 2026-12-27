@@ -42,7 +42,7 @@ async def serving(tools, tmp_path, shows, **sections):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     sections.setdefault("channel", {}).setdefault("idle_timeout", 1)
-    config = make_config(tmp_path, logo={"enabled": True}, library={"media_dir": str(shows)},
+    config = make_config(tmp_path, logo={"enabled": True}, library={"media_dirs": [str(shows)]},
                          server={"host": "127.0.0.1", "port": port}, **sections)
     station = Station(config, tools, await choose_encoder(tools, config.video))
     station.start()
@@ -194,9 +194,13 @@ def test_first_start_creates_a_configuration(tmp_path):
     folder.mkdir()
     path = tmp_path / "config.toml"
     assert first_configuration(path, None) is False
-    assert "media_dir" in path.read_text(encoding="utf-8")
-    assert first_configuration(path, str(folder)) is True
-    assert load(path).media_dir == folder.resolve()
+    assert "\nmedia_dirs = []\n" in path.read_text(encoding="utf-8")
+    assert first_configuration(path, [str(folder)]) is True
+    assert load(path).media_dirs == [folder.resolve()]
+    other = tmp_path / "Alte seriale"
+    other.mkdir()
+    assert first_configuration(path, [str(folder), str(other)]) is True
+    assert load(path).media_dirs == [folder.resolve(), other.resolve()]
 
 
 def _settings(tmp_path, port=8383):

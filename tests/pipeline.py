@@ -49,7 +49,7 @@ def layout_of(config: Config) -> ts.Layout:
 async def episode_of(tools, config: Config, path: Path, sidecars=()) -> Episode:
     duration, media = await probe(tools, path)
     media["sidecars"] = list(sidecars)
-    relative = path.relative_to(config.media_dir).as_posix()
+    relative = path.relative_to(config.media_dirs[0]).as_posix()
     return Episode(1, relative, path.parent.name, 1, 1, path.stem, [1, 0, 1, []], duration, media, "ok")
 
 
@@ -64,11 +64,11 @@ def play(tools, config: Config, parts, late_subtitles: bool = False, burn: str =
             tracks = await preparer.start(episode)
             drawn = None
             if burn:
-                drawn = command.Burn(file=config.media_dir / "burn.sup")
+                drawn = command.Burn(file=config.media_dirs[0] / "burn.sup")
                 clear = render.clear_screen(config.video.width, config.video.height)
                 drawn.file.write_bytes(trim_sup(tracks[burn].sup_file.read_bytes(), position, clear))
             args = command.build(
-                config, tools, encoder, config.media_dir / episode.path, episode.media,
+                config, tools, encoder, config.media_dirs[0] / episode.path, episode.media,
                 position, seconds, FAST, logo.overlay(), drawn,
             )
             process = await spawn(args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)

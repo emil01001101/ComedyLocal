@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 
 from ..config import Config
 from ..ffmpeg import Tools, run
-from ..library import long_path
+from ..library import locate, long_path
 from ..schedule import Episode
 from ..stream import ts
 from . import render, text
@@ -211,7 +211,7 @@ class Preparer:
             if source:
                 sources[language] = source
         internal = {lang: s for lang, s in sources.items() if s["type"] == "track"}
-        media_file = self.config.media_dir / PurePosixPath(episode.path)
+        media_file = await asyncio.to_thread(locate, self.config.media_dirs, episode.path)
         if internal:
             await self._extract(folder, media_file, internal)
         index = {}

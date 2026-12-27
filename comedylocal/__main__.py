@@ -70,12 +70,13 @@ def local_address() -> str:
             return "127.0.0.1"
 
 
-def first_configuration(path: Path, media: str | None) -> bool:
+def first_configuration(path: Path, media: list[str] | None) -> bool:
     """Create config.toml from the example. True if it can be used right away."""
     text = EXAMPLE.read_text(encoding="utf-8")
     if media:
-        folder = str(Path(media).expanduser().resolve())
-        text = text.replace('media_dir = ""', f"media_dir = {json.dumps(folder, ensure_ascii=False)}", 1)
+        folders = [json.dumps(str(Path(m).expanduser().resolve()), ensure_ascii=False) for m in media]
+        lines = "".join(f"    {folder},\n" for folder in folders)
+        text = text.replace("\nmedia_dirs = []", f"\nmedia_dirs = [\n{lines}]", 1)
     try:
         path.write_text(text, encoding="utf-8")
     except OSError as exc:
@@ -124,7 +125,8 @@ async def serve(config: Config) -> int:
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="comedylocal", description="Your shows as a live IPTV channel.")
     parser.add_argument("--config", type=Path, default=Path("config.toml"), help="settings file (config.toml)")
-    parser.add_argument("--media", metavar="FOLDER", help="folder with the shows (overrides media_dir)")
+    parser.add_argument("--media", metavar="FOLDER", action="append",
+                        help="folder with shows; repeat it for more folders (overrides media_dirs)")
     parser.add_argument("--check", action="store_true", help="check settings and FFmpeg, then exit")
     parser.add_argument("--autostart", action="store_true", help="start now and with the computer")
     parser.add_argument("--verbose", action="store_true", help="log more, including FFmpeg's messages")
@@ -146,16 +148,19 @@ def main(arguments: list[str] | None = None) -> int:
     try:
         if not options.config.exists():
             if not first_configuration(options.config, options.media):
-                print("Open it, set media_dir to the folder with your shows, then start again.")
+                print("Open it, write the folders with your shows at media_dirs, then start again.")
                 return 1
         elif options.autostart and options.media:
-            raise ConfigError(f"--media is for one start only. Set media_dir in {options.config} instead.")
+            raise ConfigError(f"--media is for one start only. Set media_dirs in {options.config} instead.")
         config = load(options.config, options.media)
         loop_factory = asyncio.ProactorEventLoop if IS_WINDOWS else None
         with asyncio.Runner(loop_factory=loop_factory) as runner:
             if options.check or options.autostart:
                 runner.run(Station.check(config))
                 Database(config.database).close()
+                for folder in config.media_dirs:
+                    if not folder.is_dir():
+                        print(f"Not found now: {folder}")
                 print("Settings and FFmpeg are fine.")
                 if options.autostart:
                     autostart.install(config, options.config)
