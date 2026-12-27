@@ -82,7 +82,7 @@ def draw(label: str, show: str, episode: str, width: int, height: int, font: Pat
     ):
         text = " ".join(text.split())
         if text:
-            rows.append((_fitted(text, face, limit), face, colour))
+            rows.append((fitted(text, face, limit), face, colour))
     pad = round(height * 0.022)
     heights = [round(face.size * 1.35) for _, face, _ in rows]
     size = (round(max(face.getlength(text) for text, face, _ in rows)) + 2 * pad, sum(heights) + 2 * pad)
@@ -96,7 +96,7 @@ def draw(label: str, show: str, episode: str, width: int, height: int, font: Pat
     return picture
 
 
-def _fitted(text: str, face: ImageFont.FreeTypeFont, limit: float) -> str:
+def fitted(text: str, face: ImageFont.FreeTypeFont, limit: float) -> str:
     if face.getlength(text) <= limit:
         return text
     while text and face.getlength(text + "…") > limit:

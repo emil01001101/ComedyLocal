@@ -11,6 +11,8 @@ It runs entirely on your computer. After installation it needs no internet and n
 - All viewers share one encoder, whether they use MPEG-TS or HLS.
 - Two audio tracks and two subtitle tracks (Romanian and English by default). Every viewer
   chooses their own in the player, without affecting anybody else.
+- The programme is on the TV too: inside the channel, as in digital television, and on a second
+  channel that shows the next six hours on the screen, for any player.
 - Hardware encoding (NVENC, Quick Sync, VAAPI, AMF, Raspberry Pi 4) when it really works, otherwise x264.
 - Sent in Full HD (1920x1080, 25 pictures per second), never more. Larger files, such as 4K, are reduced.
 - Shows, their order, the logo and the "Up next" announcement can be changed from the web page while
@@ -187,9 +189,11 @@ The link is `http://SERVER-ADDRESS:8383/playlist.m3u`, for example
 | `/logo.png` | Channel logo |
 | `/live/comedylocal.ts` | The channel as MPEG-TS |
 | `/live/comedylocal.m3u8` | The channel as HLS |
+| `/live/comedylocal-guide.ts`, `.m3u8` | *ComedyLocal Guide*, the channel that shows the programme |
 | `/api/status`, `/api/guide`, `/api/health`, `/api/settings` | The same as the web page shows, as JSON |
 
-**VLC**: *Media → Open Network Stream…*, paste the link, *Play*. VLC does not show a guide.
+**VLC**: *Media → Open Network Stream…*, paste the link, *Play*. The programme of
+the next 24 hours comes with the channel: *Tools → Program Guide*.
 
 **Kodi**: *Add-ons → Install from repository → PVR clients → PVR IPTV Simple Client*. In its
 settings, set *M3U playlist URL* to the link and, under *EPG*, *XMLTV URL* to
@@ -199,6 +203,22 @@ settings, set *M3U playlist URL* to the link and, under *EPG*, *XMLTV URL* to
 playlist; if it is not, add `…/epg.xml` under *Settings → EPG*.
 
 Menu names differ a little between versions of these players.
+
+### See what comes next on the TV
+
+There are three ways, and all of them are on by default:
+
+| Way | Where it works |
+| --- | --- |
+| **The channel *ComedyLocal Guide***, right after the main one in the list | On anything that plays the channel. It shows the next six hours on the screen, turning the page every 12 seconds. |
+| **The player's own guide**, from `/epg.xml` | Kodi, TiviMate and other IPTV apps that read XMLTV. Two to three days ahead. |
+| **The guide inside the MPEG-TS stream** (DVB EIT) | VLC, and televisions or boxes that read it, with their *Guide* or *Info* button. The next 24 hours, or 300 programmes. Many IPTV apps ignore it. HLS does not have it. |
+
+If your app has no guide button, or the guide stays empty, use the channel. It costs very little:
+the page is a still picture, encoded only while somebody watches it, and it never starts the main
+channel. `[guide]` in `config.toml` changes its name and number of hours, or turns it off.
+
+A playlist added before this version must be refreshed in the app to show the new channel.
 
 ## Change the audio or subtitle language
 
@@ -260,6 +280,7 @@ The ones you are most likely to want:
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
 | `[video] adapt` | `true` | Lower the quality if the computer cannot keep up |
 | `[banner] enabled`, `text` | `true`, `"Up next"` | The announcement, shown for 15 seconds, 2 minutes before the end |
+| `[guide] channel`, `hours` | `true`, `6` | The channel that shows the programme on the screen, and how far ahead (1 to 24 hours) |
 | `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `v4l2m2m` (Raspberry Pi 4), `cpu` |
 | `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |
 
@@ -293,7 +314,9 @@ The Windows network must be marked as *Private*. Do not create any rule in the r
 | A show is missing | Look at *Station* on the web page for episodes that cannot be played, and at *Channel settings* for shows that are switched off. New files enter the guide at its end; press *Rebuild the guide* to see them sooner. |
 | No subtitles | Check that the track is on in the player. The name of an external file must begin with the name of the video. Otherwise see `burn` above. |
 | Wrong letters in subtitles | Save the file as UTF-8. |
-| Guide times are wrong | Check the clock and time zone of the server and of the player's device. |
+| Times in the player's guide are wrong | Check the clock and time zone of the player's device, and the clock of the server. |
+| Times on the *ComedyLocal Guide* channel or in the *Up next* announcement are wrong | They use the time zone of the server. On Linux: `sudo timedatectl set-timezone Europe/Madrid` (yours), then restart ComedyLocal. |
+| The TV shows no programme | Refresh the playlist in the app and use the channel *ComedyLocal Guide*. |
 | *Next episode* seems late | Players hold a few seconds of video, and about 8 more were already sent. |
 | The buttons on the web page are refused | Open the page by the server's IP address or its name in your network. Names from the internet are refused, because a hostile web site could use one. |
 | Something else | Start with `--verbose`, which also logs FFmpeg's messages. |
@@ -316,6 +339,7 @@ FFmpeg's stream directly. A small MPEG-TS splicer in Python sits in between:
   exactly one frame (3600 ticks at 25 fps) after the last picture of the previous one.
 - Audio frames (21.3 ms) do not line up with pictures (40 ms). Frames that would overlap at the
   joint are dropped, and the rest is moved by at most 11 ms, so the sound is also regular.
+- It adds the programme itself, as the DVB tables that digital television uses (EIT, TDT).
 - Continuity counters keep counting, and every episode begins with a key frame.
 
 `tests/test_splice.py` joins three very different files (two audio tracks with subtitles → one
@@ -366,8 +390,9 @@ The tests make their own clips with FFmpeg:
 ```
 
 Tested on Ubuntu with Python 3.14 and FFmpeg 8.0, with x264 and with VAAPI on an AMD card, and the
-web page in Chromium. **Not tested yet:** Windows, NVENC, Quick Sync, AMF and Raspberry Pi, and real VLC, Kodi and
-TiviMate installations. Reports are welcome.
+web page in Chromium. VLC 3.0.23 on Linux plays both channels and reads the guide in the stream.
+**Not tested yet:** Windows, NVENC, Quick Sync, AMF, Raspberry Pi, Kodi, TiviMate and real
+televisions. Reports are welcome.
 
 ## Alternatives
 

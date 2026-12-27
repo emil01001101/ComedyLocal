@@ -66,13 +66,14 @@ def test_playlist_guide_and_head_do_not_start_ffmpeg(tools, tmp_path, shows):
         async with serving(tools, tmp_path, shows) as (http, station, channel):
             base = str(http.base_url).rstrip("/")
             text = (await http.get("/playlist.m3u")).text
-            header, info, link = text.strip().split("\n")
+            header, info, link, *guide = text.strip().split("\n")
             assert header.startswith("#EXTM3U") and f'url-tvg="{base}/epg.xml"' in header
             attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', info))
             assert attributes == {"tvg-id": "comedylocal", "tvg-name": "ComedyLocal",
                                   "tvg-logo": f"{base}/logo.png", "group-title": attributes["group-title"]}
             assert info.startswith("#EXTINF:-1 ") and info.endswith(",ComedyLocal")
             assert link == f"{base}/live/comedylocal.ts"
+            assert guide[0].endswith(",ComedyLocal Guide") and guide[1] == f"{base}/live/comedylocal-guide.ts"
             # the links follow the address that was used, not a fixed one
             other = (await http.get("/playlist.m3u", headers={"Host": "tv.lan:8383"})).text
             assert "http://tv.lan:8383/live/comedylocal.ts" in other and "127.0.0.1" not in other
@@ -93,13 +94,15 @@ def test_playlist_guide_and_head_do_not_start_ffmpeg(tools, tmp_path, shows):
             root = ET.fromstring(guide.content)
             assert root.tag == "tv" and root.find("channel").get("id") == attributes["tvg-id"]
             assert root.find("channel/icon").get("src") == f"{base}/logo.png"
-            programmes = root.findall("programme")
+            both = {"comedylocal", "comedylocal-guide"}
+            assert {c.get("id") for c in root.findall("channel")} == both
+            assert {p.get("channel") for p in root.findall("programme")} == both
+            programmes = root.findall("programme[@channel='comedylocal']")
             times = [(datetime.strptime(p.get("start"), "%Y%m%d%H%M%S %z").timestamp(),
                       datetime.strptime(p.get("stop"), "%Y%m%d%H%M%S %z").timestamp()) for p in programmes]
             assert all(a[1] == b[0] for a, b in zip(times, times[1:]))       # no gaps or overlaps
             assert times[-1][1] > time.time() + 47 * 3600
             current = next(p for p, (a, b) in zip(programmes, times) if a <= time.time() < b)
-            assert current.get("channel") == "comedylocal"
             assert current.find("title").text == "Țara & Râsul"
             assert "Ăla & 'ăsta'" == current.find("sub-title").text
             assert re.fullmatch(r"0\.[012]\.", current.find("episode-num[@system='xmltv_ns']").text)

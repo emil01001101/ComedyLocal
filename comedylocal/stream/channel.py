@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
 import time
-from collections import OrderedDict, deque
-from dataclasses import dataclass, field
-from typing import AsyncIterator, Callable
+from collections import deque
+from typing import Callable
 
 from ..banner import Banner, window
 from ..config import Config
@@ -20,63 +18,41 @@ from ..logo import Logo
 from ..schedule import Episode, Item, Schedule, number_text
 from ..subtitles import prepare, render
 from . import command, quality, ts
-from .hls import Packager
-from .ring import Chunk, Lagging, Ring
-from .splicer import Run, Splicer
+from .eit import Guide
+from .live import Live, unless
+from .splicer import Run
 
 log = logging.getLogger(__name__)
 
-RING_SECONDS = 30          # how far behind a slow viewer may fall
-HLS_TIMEOUT = 30           # an HLS viewer is gone after this long without a segment request
 MAX_LAG = 10               # when the computer cannot keep up, jump instead of drifting away
 STALL_TIMEOUT = 20
 MAX_FAILURES = 3
-MAX_HLS_VIEWERS = 500
 HEARTBEAT = 10
 QUALITY_RETRY = 30 * 60    # after lowering the quality; doubled each time the retry fails
 QUALITY_RETRY_MAX = 24 * 3600
 
 
-@dataclass(eq=False)
-class Viewer:
-    """Somebody reading the MPEG-TS stream."""
-    address: str
-    position: int | None = None
-    gone: asyncio.Event = field(default_factory=asyncio.Event)
-    reason: str = "closed"
-
-
-class Channel:
+class Channel(Live):
     def __init__(
         self, config: Config, db: Database, tools: Tools, encoder: Encoder, library: Library,
         clock: Callable[[], float] = time.time, journal: Journal | None = None,
     ):
         self.config, self.db, self.tools, self.encoder = config, db, tools, encoder
-        self.library, self.clock, self.journal = library, clock, journal or Journal()
-        self.id, self.name = config.channel.id, config.channel.name
+        self.library, self.journal = library, journal or Journal()
+        subtitles = config.subtitles
+        ordered = sorted(subtitles.languages, key=lambda code: code != subtitles.default)
+        layout = ts.Layout(config.channel.name, tuple(config.audio.languages), tuple(ordered), guide=True)
+        super().__init__(config.channel.id, config.channel.name, layout, config.video.fps,
+                         config.ffmpeg.buffer_seconds, config.channel.idle_timeout, clock)
         self.schedule = Schedule(config, db, self.id)
         self.preparer = prepare.Preparer(config, tools)
         self.logo, self.banner = Logo(config), Banner(config)
-        subtitles = config.subtitles
-        ordered = sorted(subtitles.languages, key=lambda code: code != subtitles.default)
-        self.layout = ts.Layout(self.name, tuple(config.audio.languages), tuple(ordered))
-        self.ring = Ring(RING_SECONDS + config.ffmpeg.buffer_seconds)
-        self.hls = Packager(self.layout)
-        self.splicer = Splicer(self.layout, config.video.fps, self)
+        self.splicer.guide = Guide(self.schedule, config.audio.languages[0]).packets
 
-        self.viewers: set[Viewer] = set()
-        self._hls_viewers: dict[str, float] = {}             # token -> last segment request
-        self._hls_expired: OrderedDict[str, None] = OrderedDict()
-        self._last_viewer = 0.0                              # monotonic: when somebody last watched
-        self._last_viewer_wall = 0.0
-
-        self.state = "stopped"
         self.starts = 0                                      # FFmpeg processes started so far
         self.process: asyncio.subprocess.Process | None = None
         self.on_air: Item | None = None
         self.head: float | None = None                       # schedule time produced so far
-        self._task: asyncio.Task | None = None
-        self._watcher: asyncio.Task | None = None
         self._interruption = asyncio.Event()                 # ends the FFmpeg process on air...
         self._reason = ""                                    # ...to "skip" the episode or to "restart" it here
         self._drawn: tuple | None = None                     # settings visible in the picture on air
@@ -84,7 +60,7 @@ class Channel:
         self._level = min(int(db.get_state(self.id, "quality", 0)), len(quality.levels(config, encoder)) - 1)
         self._raised_at, self._retry_wait = float("-inf"), QUALITY_RETRY
         self._retry_at = time.monotonic() + QUALITY_RETRY
-        self._closing = self._stopping = False
+        self._heartbeat = 0.0
 
     # --- the clock of the schedule ---
 
@@ -197,110 +173,9 @@ class Channel:
         log.log(level, "%s: %s", self.id, text)
         self.journal.add(text, level >= logging.WARNING)
 
-    # --- viewers ---
-
-    @property
-    def viewer_count(self) -> int:
-        return len(self.viewers) + len(self._hls_viewers)
-
-    async def watch(self, viewer: Viewer) -> AsyncIterator[bytes]:
-        """The endless MPEG-TS stream for one viewer; starts FFmpeg if needed."""
-        self.viewers.add(viewer)
-        log.info("%s: %s started watching (viewers: %d)", self.id, viewer.address, self.viewer_count)
-        self._somebody_watches()
-        gone = asyncio.create_task(viewer.gone.wait())
-        try:
-            viewer.position = await _unless(gone, self.ring.wait_entry(self.clock))
-            while viewer.position is not None:
-                result = await _unless(gone, self.ring.read(viewer.position))
-                if result is None:
-                    break
-                data, viewer.position = result
-                yield data
-        except Lagging:
-            viewer.reason = "too slow"
-        finally:
-            gone.cancel()
-            self.viewers.discard(viewer)
-            self._note_viewers()
-            log.info("%s: %s stopped watching, %s (viewers: %d)",
-                     self.id, viewer.address, viewer.reason, self.viewer_count)
-
-    def new_token(self) -> str:
-        return secrets.token_urlsafe(9)
-
-    def hls_open(self, token: str) -> bool:
-        """An HLS playlist was requested. False if this viewer was already given up
-        on: a paused player keeps refreshing playlists and must not count for ever."""
-        if token in self._hls_expired:
-            return False
-        if token not in self._hls_viewers:
-            if len(self._hls_viewers) >= MAX_HLS_VIEWERS:    # invented by somebody; real ones come back
-                del self._hls_viewers[min(self._hls_viewers, key=self._hls_viewers.__getitem__)]
-            self._hls_viewers[token] = time.monotonic()
-            log.info("%s: an HLS viewer started watching (viewers: %d)", self.id, self.viewer_count)
-        self._somebody_watches()
-        return True
-
-    async def hls_ready(self, token: str, timeout: float) -> bool:
-        """Wait for the first segments; that time is not held against the viewer."""
-        started = time.monotonic()
-        waiting = asyncio.create_task(self.hls.wait_ready(3, timeout))
-        try:
-            while not (await asyncio.wait([waiting], timeout=1))[0]:
-                self.hls_segment(token)
-        finally:
-            waiting.cancel()
-        if time.monotonic() - started > 0.5:
-            self.hls_segment(token)
-        return waiting.result()
-
-    def hls_segment(self, token: str) -> None:
-        if token in self._hls_viewers:
-            self._hls_viewers[token] = time.monotonic()
-
-    def _somebody_watches(self) -> None:
-        self._note_viewers()
-        if self._task is None and not self._closing and not self._stopping:
-            self._resume()
-            self.state = "starting"
-            self._task = asyncio.create_task(self._produce())
-            self._watcher = asyncio.create_task(self._watch_viewers())
-
-    def _note_viewers(self) -> None:
-        self._last_viewer, self._last_viewer_wall = time.monotonic(), self.clock()
-
-    async def _watch_viewers(self) -> None:
-        """Runs only together with FFmpeg: ends it when nobody has watched for a while."""
-        heartbeat = 0.0
-        while True:
-            await asyncio.sleep(0.25)
-            now = time.monotonic()
-            for viewer in list(self.viewers):
-                if viewer.position is not None and viewer.position < self.ring.first:
-                    viewer.reason = "too slow"
-                    viewer.gone.set()
-            for token, seen in list(self._hls_viewers.items()):
-                if now - seen > HLS_TIMEOUT:
-                    del self._hls_viewers[token]
-                    self._hls_expired[token] = None
-                    while len(self._hls_expired) > 1000:
-                        self._hls_expired.popitem(last=False)
-                    log.info("%s: an HLS viewer left (viewers: %d)", self.id, self.viewer_count)
-            if self.viewer_count:
-                self._note_viewers()
-            if self.pausing and now - heartbeat > HEARTBEAT:
-                heartbeat = now
-                self.db.set_state(self.id, "watched_until", self._last_viewer_wall)
-            if not self.viewer_count and now - self._last_viewer >= self.config.channel.idle_timeout:
-                log.info("%s: nobody is watching, stopping FFmpeg", self.id)
-                self._watcher = None                 # do not cancel ourselves
-                await self._stop()
-                return
-
     # --- start and stop ---
 
-    def _resume(self) -> None:
+    def _starting(self) -> None:
         """Leave the frozen state: everything from that moment on moves to now."""
         if not self.pausing:
             return
@@ -309,35 +184,19 @@ class Channel:
             self.schedule.shift(frozen, self.clock() - frozen)
             self.db.set_state(self.id, "paused_at", None)
 
-    async def _stop(self) -> None:
-        task, self._task = self._task, None
-        watcher, self._watcher = self._watcher, None
-        if watcher:
-            watcher.cancel()
-        if task is None:
-            return
+    def _still_watched(self, now: float) -> None:
+        if self.pausing and now - self._heartbeat > HEARTBEAT:
+            self._heartbeat = now
+            self.db.set_state(self.id, "watched_until", self._last_viewer_wall)
+
+    def _ending(self) -> None:
         if self.pausing:
             self.db.set_state(self.id, "paused_at", self._last_viewer_wall)
             self.db.set_state(self.id, "watched_until", None)
-        self.state, self.head, self.on_air, self._announced = "stopping", None, None, None
-        self._stopping = True
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        self.ring.clear()
-        self.hls.reset()
-        self._stopping, self.state = False, "stopped"
-        # Somebody who arrived during those moments still waits for a picture.
-        if self.viewer_count:
-            self._somebody_watches()
+        self.head, self.on_air, self._announced = None, None, None
 
     async def close(self) -> None:
-        self._closing = True
-        for viewer in self.viewers:
-            viewer.reason = "server is stopping"
-            viewer.gone.set()
-        if self.viewer_count:
-            self._note_viewers()
-        await self._stop()
+        await super().close()
         await self.preparer.close()
 
     def skip(self) -> bool:
@@ -478,7 +337,7 @@ class Channel:
                     attached = True
                 try:
                     async with asyncio.timeout(STALL_TIMEOUT):
-                        data = await _unless(interrupted, process.stdout.read(65536))
+                        data = await unless(interrupted, process.stdout.read(65536))
                 except TimeoutError:
                     problem = f"no output for {STALL_TIMEOUT} s"
                     break
@@ -541,32 +400,8 @@ class Channel:
 
         return await asyncio.to_thread(trim)
 
-    # --- called by the splicer ---
-
-    def data(self, packets: bytes, key: bool, wall: float) -> None:
-        self.ring.append(Chunk(packets, key, wall))
-
-    def video(self, packets: bytes, pts: int | None, key: bool, run: Run) -> None:
-        self.hls.video(packets, pts, key, run)
-
-    def audio(self, index: int, pts: int, frame: bytes) -> None:
-        self.hls.audio(index, pts, frame)
-
-
 def _name(episode: Episode) -> str:
     return " ".join(part for part in (episode.series, number_text(episode)) if part)
-
-
-async def _unless(stop: asyncio.Task, work):
-    """Await ``work``, or return None as soon as ``stop`` finishes."""
-    task = asyncio.ensure_future(work)
-    try:
-        await asyncio.wait([stop, task], return_when=asyncio.FIRST_COMPLETED)
-        return task.result() if task.done() else None
-    finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
 
 
 async def _read_errors(stream: asyncio.StreamReader, last: deque[str]) -> None:

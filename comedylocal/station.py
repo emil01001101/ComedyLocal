@@ -9,10 +9,12 @@ import time
 from .config import Config
 from .db import Database
 from .ffmpeg import Encoder, Tools, choose_encoder, discover
+from .guide_channel import GuideChannel
 from .journal import Journal
 from .library import Library
 from .settings import Settings
 from .stream.channel import Channel
+from .stream.live import Live
 
 log = logging.getLogger(__name__)
 
@@ -33,9 +35,17 @@ class Station:
         self.library = Library(config, self.db, tools)
         channel = Channel(config, self.db, tools, encoder, self.library, journal=self.journal)
         self.channels: dict[str, Channel] = {channel.id: channel}
+        self.guides: dict[str, GuideChannel] = {}
+        if config.guide.channel:
+            self.guides = {g.id: g for g in map(GuideChannel, self.channels.values())}
         self._tasks: list[asyncio.Task] = []
         self._closed = False
         self._scan: asyncio.Task | None = None
+
+    @property
+    def streams(self) -> dict[str, Live]:
+        """Everything that can be watched."""
+        return {**self.channels, **self.guides}
 
     @staticmethod
     async def check(config: Config) -> tuple[Tools, Encoder]:
@@ -142,6 +152,6 @@ class Station:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks, self._scan = [], None
-        for channel in self.channels.values():
-            await channel.close()
+        for stream in self.streams.values():
+            await stream.close()
         self.db.close()

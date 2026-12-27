@@ -74,6 +74,13 @@ class BannerConfig:
 
 
 @dataclass
+class GuideConfig:
+    channel: bool = True
+    name: str = ""
+    hours: float = 6
+
+
+@dataclass
 class VideoConfig:
     width: int = 1920
     height: int = 1080
@@ -118,6 +125,7 @@ class Config:
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     logo: LogoConfig = field(default_factory=LogoConfig)
     banner: BannerConfig = field(default_factory=BannerConfig)
+    guide: GuideConfig = field(default_factory=GuideConfig)
     video: VideoConfig = field(default_factory=VideoConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     subtitles: SubtitleConfig = field(default_factory=SubtitleConfig)
@@ -257,6 +265,8 @@ def validate(config: Config, errors: list[str]) -> None:
         errors.append("[banner] text: use at most 40 characters")
     between("[banner] seconds", config.banner.seconds, 3, 60)
     between("[banner] before_end", config.banner.before_end, 5, 1800)
+
+    between("[guide] hours", config.guide.hours, 1, 24)
 
     video = config.video
     between("[video] width", video.width, 160, 1920)       # never more than Full HD

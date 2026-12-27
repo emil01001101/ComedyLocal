@@ -64,6 +64,14 @@ seconds = 15
 # How many seconds before the end of the episode it appears.
 before_end = 120
 
+# A second channel in the playlist that shows what is on now and in the next hours, as a
+# page on the screen. It works on every TV, also where the app has no programme guide.
+[guide]
+channel = true
+# Empty = the name of the channel followed by "Guide".
+name = ""
+hours = 6
+
 [video]
 # Every episode is sent at this size. Full HD (1920x1080) is the maximum;
 # larger files, such as 4K, are reduced to it.

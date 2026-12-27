@@ -11,9 +11,9 @@ import pytest
 from comedylocal import station as station_module
 from comedylocal.ffmpeg import Encoder, choose_encoder
 from comedylocal.station import Station
-from comedylocal.stream import channel as channel_module
+from comedylocal.stream import live as live_module
 from comedylocal.stream import ts
-from comedylocal.stream.channel import Viewer
+from comedylocal.stream.live import Viewer
 from conftest import make_clip, make_config
 
 
@@ -257,7 +257,7 @@ def test_a_vanished_file_is_replaced_by_the_next(tools, tmp_path):
 
 
 def test_a_slow_viewer_is_dismissed_without_disturbing_others(tools, tmp_path, clips, monkeypatch):
-    monkeypatch.setattr(channel_module, "RING_SECONDS", -4)      # leaves four seconds
+    monkeypatch.setattr(live_module, "RING_SECONDS", -4)      # leaves four seconds
 
     async def body(station, channel):
         good = Player(channel)
@@ -275,7 +275,7 @@ def test_a_slow_viewer_is_dismissed_without_disturbing_others(tools, tmp_path, c
 
 
 def test_hls_viewer_expires_without_segment_requests(tools, tmp_path, clips, monkeypatch):
-    monkeypatch.setattr(channel_module, "HLS_TIMEOUT", 1.5)
+    monkeypatch.setattr(live_module, "HLS_TIMEOUT", 1.5)
 
     async def body(station, channel):
         player = Player(channel)
@@ -295,7 +295,7 @@ def test_hls_viewer_expires_without_segment_requests(tools, tmp_path, clips, mon
 
 
 def test_invented_hls_viewers_do_not_lock_out_real_ones(tools, tmp_path, clips, monkeypatch):
-    monkeypatch.setattr(channel_module, "MAX_HLS_VIEWERS", 5)
+    monkeypatch.setattr(live_module, "MAX_HLS_VIEWERS", 5)
 
     async def body(station, channel):
         assert all(channel.hls_open(f"invented-{n}") for n in range(8))

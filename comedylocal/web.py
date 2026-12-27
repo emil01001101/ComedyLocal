@@ -23,7 +23,8 @@ from . import __version__, guide, languages, naming
 from .config import ConfigError
 from .schedule import Item, number_text
 from .station import Station
-from .stream.channel import Channel, Viewer
+from .stream.channel import Channel
+from .stream.live import Live, Viewer
 
 log = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ MAX_BODY = 1_000_000
 class LiveResponse(Response):
     """An endless body that ends when the player leaves or is disconnected."""
 
-    def __init__(self, channel: Channel):
+    def __init__(self, channel: Live):
         self.channel = channel
         self.background = None
         self.status_code = 200
@@ -150,6 +151,10 @@ def create_app(station: Station) -> FastAPI:
         except KeyError:
             raise HTTPException(404, "Unknown channel") from None
 
+    def stream_of(stream_id: str) -> Live:
+        stream = station.streams.get(stream_id)
+        return stream or channel_of(stream_id)
+
     def chosen(channel: str | None) -> Channel:
         return channel_of(channel) if channel else next(iter(station.channels.values()))
 
@@ -157,13 +162,13 @@ def create_app(station: Station) -> FastAPI:
 
     @app.api_route("/playlist.m3u", methods=READ)
     def playlist(request: Request, format: str = "ts") -> Response:
-        text = guide.m3u(station.channels.values(), base_url(request), hls=format == "hls")
+        text = guide.m3u(station.streams.values(), base_url(request), hls=format == "hls")
         return Response(text, media_type="audio/x-mpegurl; charset=utf-8", headers=NO_CACHE)
 
     @app.api_route("/epg.xml", methods=READ)
     def epg(request: Request) -> Response:
         return Response(
-            guide.xmltv(station.channels.values(), base_url(request)),
+            guide.xmltv(station.channels.values(), base_url(request), station.guides.values()),
             media_type="application/xml; charset=utf-8", headers=NO_CACHE,
         )
 
@@ -178,18 +183,18 @@ def create_app(station: Station) -> FastAPI:
 
     @app.head("/live/{channel_id}.ts")
     def live_headers(channel_id: str) -> Response:
-        channel_of(channel_id)
+        stream_of(channel_id)
         return Response(media_type="video/mp2t", headers=LIVE_HEADERS)
 
     @app.get("/live/{channel_id}.ts")
     async def live(channel_id: str) -> Response:
-        return LiveResponse(channel_of(channel_id))
+        return LiveResponse(stream_of(channel_id))
 
     # --- HLS ---
 
     @app.api_route("/live/{channel_id}.m3u8", methods=READ)
     def hls_master(channel_id: str) -> Response:
-        channel = channel_of(channel_id)
+        channel = stream_of(channel_id)
         text = channel.hls.master(
             channel.name, channel_id, channel.new_token(), channel.config.subtitles.default, channel.config.video
         )
@@ -197,12 +202,12 @@ def create_app(station: Station) -> FastAPI:
 
     @app.head("/live/{channel_id}/{name}.m3u8")
     def hls_headers(channel_id: str, name: str) -> Response:
-        channel_of(channel_id)
+        stream_of(channel_id)
         return Response(media_type=M3U8, headers=LIVE_HEADERS)
 
     @app.get("/live/{channel_id}/{name}.m3u8")
     async def hls_playlist(request: Request, channel_id: str, name: str, s: str = "") -> Response:
-        channel = channel_of(channel_id)
+        channel = stream_of(channel_id)
         kind, _, language = name.partition("-")
         extension = {"video": "ts", "audio": "aac", "subs": "vtt"}.get(kind)
         known = {"video": ("",), "audio": channel.layout.audio, "subs": channel.layout.subtitles}
@@ -217,7 +222,7 @@ def create_app(station: Station) -> FastAPI:
 
     @app.api_route("/live/{channel_id}/{name}.{extension}", methods=READ)
     async def hls_segment(request: Request, channel_id: str, name: str, extension: str, s: str = "") -> Response:
-        channel = channel_of(channel_id)
+        channel = stream_of(channel_id)
         match = re.fullmatch(r"(video|audio|subs)(?:-([a-z]{3}))?-(\d{1,12})", name)
         segment = channel.hls.find(int(match[3])) if match else None
         if segment is None:

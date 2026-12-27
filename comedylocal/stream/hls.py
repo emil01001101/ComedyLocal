@@ -15,7 +15,7 @@ from .. import languages
 from ..subtitles.text import Cue
 from . import ts
 from .splicer import Run
-from .ts import CLOCK
+from .ts import AUDIO_FRAME, CLOCK
 
 WINDOW = 15
 TARGET_DURATION = 3        # key frames come every 2 s, so segments never exceed it
@@ -76,7 +76,7 @@ class Packager:
 
     def audio(self, index: int, pts: int, frame: bytes) -> None:
         self._sound[index].append((pts, frame))
-        self._sound_until[index] = pts + 1920
+        self._sound_until[index] = pts + AUDIO_FRAME
         if self._waiting and all(t >= self._waiting.end for t in self._sound_until):
             self._publish()
 

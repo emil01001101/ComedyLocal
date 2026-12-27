@@ -163,16 +163,16 @@ async def _discard(stream: asyncio.StreamReader) -> None:
         pass
 
 
-async def run(args: list[str], timeout: float) -> tuple[int, bytes, str]:
+async def run(args: list[str], timeout: float, data: bytes | None = None) -> tuple[int, bytes, str]:
     """Run to completion; returns (exit code, stdout, stderr)."""
     process = await spawn(
         args,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.DEVNULL if data is None else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        out, err = await asyncio.wait_for(process.communicate(), timeout)
+        out, err = await asyncio.wait_for(process.communicate(data), timeout)
     except BaseException as exc:
         await asyncio.shield(terminate(process, 0.5, (process.stdout, process.stderr)))
         if isinstance(exc, asyncio.TimeoutError):
@@ -252,7 +252,7 @@ class Encoder:
         ]
 
 
-def _candidates(kind: str, video: VideoConfig) -> list[Encoder]:
+def candidates(kind: str, video: VideoConfig) -> list[Encoder]:
     if kind == "cpu":
         return [Encoder("cpu", "libx264", options=[
             "-preset", video.x264_preset, "-bf", "2", "-sc_threshold", "0",
@@ -317,14 +317,14 @@ async def choose_encoder(tools: Tools, video: VideoConfig) -> Encoder:
     for kind in kinds:
         if kind == "cpu":
             break
-        for encoder in _candidates(kind, video):
+        for encoder in candidates(kind, video):
             error = await _works(tools, encoder, video)
             if error is None:
                 log.info("Video encoder: %s", encoder.codec)
                 return encoder
             level = logging.INFO if video.encoder == "auto" else logging.WARNING
             log.log(level, "Encoder %s is not usable: %s", encoder.codec, error)
-    encoder = _candidates("cpu", video)[0]
+    encoder = candidates("cpu", video)[0]
     if error := await _works(tools, encoder, video):
         raise FFmpegError(f"No working H.264 encoder. libx264 says: {error}")
     log.info("Video encoder: libx264 (processor)")

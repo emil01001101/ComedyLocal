@@ -2,49 +2,44 @@
 
 from __future__ import annotations
 
+import zlib
 from dataclasses import dataclass
 from typing import Iterator
 
 PACKET = 188
 CLOCK = 90_000
+AUDIO_FRAME = 1024 * CLOCK // 48_000
 WRAP = 1 << 33            # PTS/DTS are 33-bit counters: they wrap every 26.5 hours
 
-PID_PAT, PID_SDT, PID_PMT = 0x0000, 0x0011, 0x0100
+PID_PAT, PID_SDT, PID_EIT, PID_TDT, PID_PMT = 0x0000, 0x0011, 0x0012, 0x0014, 0x0100
+SERVICE, STREAM, NETWORK = 1, 1, 0xFF01      # numbers of our only programme
 PID_VIDEO, PID_AUDIO, PID_SUBTITLE = 0x0101, 0x0110, 0x0120
 
 # What FFmpeg is told to use for its own output (see command.py).
 FFMPEG_VIDEO, FFMPEG_AUDIO = 0x100, 0x101
 
 
-def _crc_table() -> list[int]:
-    table = []
-    for value in range(256):
-        crc = value << 24
-        for _ in range(8):
-            crc = (crc << 1) ^ (0x04C11DB7 if crc & 0x80000000 else 0)
-        table.append(crc & 0xFFFFFFFF)
-    return table
-
-
-_CRC = _crc_table()
+_MIRRORED = bytes(int(f"{value:08b}"[::-1], 2) for value in range(256))
 
 
 def crc32(data: bytes) -> int:
-    crc = 0xFFFFFFFF
-    for byte in data:
-        crc = (crc << 8 & 0xFFFFFFFF) ^ _CRC[(crc >> 24) ^ byte]
-    return crc
+    """The MPEG-2 variant: that of zlib, with the bits in the opposite order."""
+    crc = zlib.crc32(data.translate(_MIRRORED)) ^ 0xFFFFFFFF
+    return int.from_bytes(crc.to_bytes(4, "little").translate(_MIRRORED), "big")
 
 
-def _section(table_id: int, extension: int, body: bytes, private: bool = False) -> bytes:
+def section(
+    table_id: int, extension: int, body: bytes, private: bool = False,
+    version: int = 0, number: int = 0, last: int = 0,
+) -> bytes:
     length = len(body) + 9
     head = bytes((table_id, (0xF0 if private else 0xB0) | length >> 8, length & 255))
-    data = head + extension.to_bytes(2, "big") + b"\xc1\x00\x00" + body
+    data = head + extension.to_bytes(2, "big") + bytes((0xC1 | version << 1, number, last)) + body
     return data + crc32(data).to_bytes(4, "big")
 
 
-def _section_packets(pid: int, section: bytes) -> bytes:
-    data, out = b"\0" + section, b""      # a pointer field, then the table
+def section_packets(pid: int, table: bytes) -> bytes:
+    data, out = b"\0" + table, b""      # a pointer field, then the table
     for index, at in enumerate(range(0, len(data), PACKET - 4)):
         head = bytes((0x47, (0 if index else 0x40) | pid >> 8, pid & 255, 0x10 | index))
         out += (head + data[at:at + PACKET - 4]).ljust(PACKET, b"\xff")
@@ -57,6 +52,7 @@ class Layout:
     name: str
     audio: tuple[str, ...]
     subtitles: tuple[str, ...]   # in PMT order: the default one comes first
+    guide: bool = False          # announce that the stream carries its programme guide (eit.py)
 
     def audio_pid(self, index: int) -> int:
         return PID_AUDIO + index
@@ -73,26 +69,27 @@ class Layout:
             # subtitling_descriptor: type 0x14 = DVB subtitles for HD, pages 1 and 1
             descriptor = b"\x59\x08" + language.encode() + b"\x14\x00\x01\x00\x01"
             streams += _stream(0x06, self.subtitle_pid(language), descriptor)
-        return self._psi(streams, PID_VIDEO)
+        return self._psi(streams, PID_VIDEO, self.guide)
 
     def video_tables(self) -> bytes:
         """Tables for HLS video segments, which carry the picture only."""
         return self._psi(_stream(0x1B, PID_VIDEO, b""), PID_VIDEO)
 
-    def _psi(self, streams: bytes, pcr_pid: int) -> bytes:
-        pat = _section(0x00, 1, b"\x00\x01" + (0xE000 | PID_PMT).to_bytes(2, "big"))
-        pmt = _section(0x02, 1, (0xE000 | pcr_pid).to_bytes(2, "big") + b"\xf0\x00" + streams)
+    def _psi(self, streams: bytes, pcr_pid: int, guide: bool = False) -> bytes:
+        pat = section(0x00, STREAM, SERVICE.to_bytes(2, "big") + (0xE000 | PID_PMT).to_bytes(2, "big"))
+        pmt = section(0x02, SERVICE, (0xE000 | pcr_pid).to_bytes(2, "big") + b"\xf0\x00" + streams)
         provider, name = b"ComedyLocal", b"\x15" + self.name.encode()[:60]  # 0x15 = UTF-8
         service = b"\x01" + bytes((len(provider),)) + provider + bytes((len(name),)) + name
         descriptor = b"\x48" + bytes((len(service),)) + service
-        sdt = _section(
-            0x42, 1,
-            b"\xff\x01\xff\x00\x01\xfc" + (0x8000 | len(descriptor)).to_bytes(2, "big") + descriptor,
+        sdt = section(
+            0x42, STREAM,
+            NETWORK.to_bytes(2, "big") + b"\xff" + SERVICE.to_bytes(2, "big") + (b"\xff" if guide else b"\xfc")
+            + (0x8000 | len(descriptor)).to_bytes(2, "big") + descriptor,
             private=True,
         )
         return (
-            _section_packets(PID_PAT, pat) + _section_packets(PID_SDT, sdt)
-            + _section_packets(PID_PMT, pmt)
+            section_packets(PID_PAT, pat) + section_packets(PID_SDT, sdt)
+            + section_packets(PID_PMT, pmt)
         )
 
 
@@ -165,10 +162,12 @@ def insert_payload(packet: bytes, at: int, extra: bytes) -> list[bytes]:
 
 # --- packetising ----------------------------------------------------------------------------------
 
-def pes_packets(pid: int, pts: int, payload: bytes, counter: int) -> tuple[bytes, int]:
-    """Wrap subtitle data in PES and TS packets; returns them and the next counter."""
+def pes_packets(
+    pid: int, pts: int, payload: bytes, counter: int, kind: int = 0xBD
+) -> tuple[bytes, int]:
+    """Wrap data (subtitles by default) in PES and TS packets; returns them and the next counter."""
     length = len(payload) + 8
-    head = b"\x00\x00\x01\xbd" + (length if length <= 0xFFFF else 0).to_bytes(2, "big")
+    head = b"\x00\x00\x01" + bytes((kind,)) + (length if length <= 0xFFFF else 0).to_bytes(2, "big")
     data = head + b"\x84\x80\x05" + write_timestamp(pts, 2) + payload
     out, position, first = bytearray(), 0, True
     while position < len(data):
@@ -187,6 +186,31 @@ def pes_packets(pid: int, pts: int, payload: bytes, counter: int) -> tuple[bytes
         counter = (counter + 1) & 15
         first = False
     return bytes(out), counter
+
+
+def audio_packets(packets: list[bytes]) -> list[bytes] | None:
+    """The packets of one PES with exactly one AAC frame per PES, or None if some are missing.
+
+    FFmpeg packs the tiny frames of complete silence together, up to 13 in one PES.
+    """
+    first, at = packets[0], payload_offset(packets[0])
+    data = b"".join(packet[payload_offset(packet):] for packet in packets)
+    if len(data) < 9 or len(data) < 6 + int.from_bytes(data[4:6], "big"):
+        return None
+    frames, position = [], 9 + data[8]
+    while position + 7 <= len(data) and data[position] == 0xFF and data[position + 1] >> 4 == 15:
+        size = (data[position + 3] & 3) << 11 | data[position + 4] << 3 | data[position + 5] >> 5
+        if size < 7:
+            break
+        frames.append(data[position:position + size])
+        position += size
+    if len(frames) < 2 or position != len(data):
+        return packets
+    pid, pts = (first[1] & 0x1F) << 8 | first[2], read_timestamp(first, at + 9)
+    return [
+        pes_packets(pid, (pts + number * AUDIO_FRAME) % WRAP, frame, 0, data[3])[0]
+        for number, frame in enumerate(frames)
+    ]
 
 
 def read_pes(data: bytes, pid: int | None = None) -> Iterator[tuple[int, bytes]]:

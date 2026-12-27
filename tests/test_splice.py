@@ -75,6 +75,22 @@ def test_audio_timestamps_are_perfectly_regular(spliced, track):
     assert times[-1] / ts.CLOCK == pytest.approx(START + 13, abs=0.06)
 
 
+def test_complete_silence_is_as_regular_as_sound(tools, tmp_path):
+    """FFmpeg puts many tiny silent frames in one packet; at a joint they must be separate."""
+    config = make_config(tmp_path)
+    clip = make_clip(tmp_path / "media" / "Show" / "a.mkv", 3, audio=[])
+    episode = asyncio.run(episode_of(tools, config, clip))
+    recorder, _ = play(tools, config, [(episode, 0, 3), (episode, 0, 3), (episode, 1, 2)])
+    data, layout = recorder.bytes(), recorder.packager.layout
+    for index in range(2):
+        times = [pts for pts, _ in ts.read_pes(data, layout.audio_pid(index))]
+        assert {b - a for a, b in zip(times, times[1:])} == {1920}
+        assert (times[-1] - times[0]) / ts.CLOCK == pytest.approx(8, abs=0.06)
+    file = tmp_path / "out.ts"
+    file.write_bytes(data)
+    ffmpeg("-xerror", "-i", file, "-map", "0:v", "-map", "0:a", "-f", "null", "-")
+
+
 def test_packet_counters_and_clock(spliced):
     data, counters, clocks = spliced[1].bytes(), {}, []
     for at in range(0, len(data), ts.PACKET):

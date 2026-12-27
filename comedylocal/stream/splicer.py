@@ -18,15 +18,14 @@ from __future__ import annotations
 import bisect
 import logging
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Callable, Protocol
 
 from ..subtitles.prepare import Track
 from . import dvb, ts
-from .ts import CLOCK, PACKET
+from .ts import AUDIO_FRAME, CLOCK, PACKET
 
 log = logging.getLogger(__name__)
 
-AUDIO_FRAME = 1024 * CLOCK // 48_000
 TABLE_INTERVAL = CLOCK * 4 // 10
 SUBTITLE_LEAD = CLOCK // 2             # subtitles are sent this much ahead of their time
 SUBTITLE_KEEPALIVE = 5 * CLOCK
@@ -71,6 +70,7 @@ class Splicer:
         self.base = FIRST_BASE
         self.run: Run | None = None
         self._tables = layout.tables()
+        self.guide: Callable[[float], bytes] | None = None   # tables to send along, given the schedule time
         self._counters: dict[int, int] = {}
         self._audio_end: dict[int, int] = {}
         self._versions = dict.fromkeys(layout.subtitles, 0)
@@ -83,6 +83,7 @@ class Splicer:
         self._out = bytearray()
         self._out_key, self._out_wall = False, 0.0
         self._skipping: dict[int, bool] = {}
+        self._sound: dict[int, list[bytes]] = {}   # audio packets whose PES is not complete yet
         self._frames: dict[int, tuple[int, bytearray]] = {}
         self._headers = b""            # of the current run's H.264 stream
 
@@ -91,7 +92,7 @@ class Splicer:
     def begin(self, position: float, wall: float) -> Run:
         self.run = Run(self.base, position, wall)
         self._rest, self._held = b"", []
-        self._skipping, self._frames = {}, {}
+        self._skipping, self._frames, self._sound = {}, {}, {}
         self._next_event = {}
         self._headers = b""
         return self.run
@@ -149,7 +150,14 @@ class Splicer:
         elif pid == ts.FFMPEG_VIDEO:
             self._video(packet)
         else:
-            self._audio(packet, index)
+            if packet[1] & 0x40:
+                self._sound[index] = []
+            if (sound := self._sound.get(index)) is not None:
+                sound.append(packet)
+                if complete := ts.audio_packets(sound):
+                    del self._sound[index]
+                    for one in complete:
+                        self._audio(one, index)
 
     def _count(self, pid: int, packet: bytearray) -> None:
         """New PID and continuity counter, in place."""
@@ -216,9 +224,11 @@ class Splicer:
                 self._flush()
                 self._out_key = True
             if key or dts - self._last_tables >= TABLE_INTERVAL:
-                self._write_tables()
+                self._write_tables(self._tables)
                 self._last_tables = dts
             self._out_wall = run.wall + (pts - run.base) / CLOCK
+            if key and self.guide:
+                self._write_tables(self.guide(self._out_wall))
             if first:
                 self._start_subtitles(run.base)
             else:
@@ -227,9 +237,9 @@ class Splicer:
         self._out += packet
         self.sink.video(bytes(packet), pts, key, run)
 
-    def _write_tables(self) -> None:
-        for at in range(0, len(self._tables), PACKET):
-            packet = bytearray(self._tables[at:at + PACKET])
+    def _write_tables(self, tables: bytes) -> None:
+        for at in range(0, len(tables), PACKET):
+            packet = bytearray(tables[at:at + PACKET])
             self._count((packet[1] & 0x1F) << 8 | packet[2], packet)
             self._out += packet
 
