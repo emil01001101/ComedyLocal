@@ -55,15 +55,81 @@
       <p class="buttons">
         <button id="next" type="button">Next episode</button>
         <button id="rescan" type="button">Rescan library</button>
+        <button id="replan" type="button" aria-describedby="replan-help">Rebuild the guide</button>
         <span id="answer" role="status"></span>
       </p>
+      <p id="replan-help" class="quiet">New shows join the guide at its end, up to two days from now. Rebuild it to see them sooner.</p>
       <p id="library" class="quiet"></p>
     </section>
 
-    <section aria-labelledby="today-title">
-      <h2 id="today-title">Today</h2>
+    <section aria-labelledby="settings-title">
+      <h2 id="settings-title">Channel settings</h2>
+      <form id="settings" aria-labelledby="settings-title" hidden>
+        <fieldset>
+          <legend>Shows on the channel</legend>
+          <ul id="shows"></ul>
+        </fieldset>
+        <fieldset>
+          <legend>Order of the shows</legend>
+          <label class="choice"><input type="radio" name="order" value="alphabetical"> Alphabetical</label>
+          <label class="choice"><input type="radio" name="order" value="manual"> My order</label>
+          <label class="choice"><input type="radio" name="order" value="random"> Random</label>
+          <p class="field">
+            <label for="block">Episodes in a row from the same show</label>
+            <input id="block" name="block" type="number" min="1" max="1000" step="1" required inputmode="numeric">
+          </p>
+        </fieldset>
+        <fieldset>
+          <legend>Logo</legend>
+          <label class="choice"><input id="logo-on" type="checkbox"> Show the logo in the picture</label>
+          <p class="field">
+            <label for="corner">Corner</label>
+            <select id="corner">
+              <option value="top-left">Top left</option>
+              <option value="top-right">Top right</option>
+              <option value="bottom-left">Bottom left</option>
+              <option value="bottom-right">Bottom right</option>
+            </select>
+          </p>
+        </fieldset>
+        <fieldset>
+          <legend>Announcement of the next episode</legend>
+          <label class="choice"><input id="banner-on" type="checkbox"> Show it shortly before an episode ends</label>
+          <p class="field">
+            <label for="banner-text">Its first line</label>
+            <input id="banner-text" type="text" maxlength="40" autocomplete="off">
+          </p>
+        </fieldset>
+        <p class="buttons">
+          <button id="save" type="submit" class="primary">Save</button>
+          <span id="saved" role="status"></span>
+        </p>
+        <p class="quiet">Everybody sees the change: the logo and the announcement within seconds, the shows after the current episode.</p>
+      </form>
+    </section>
+
+    <section aria-labelledby="health-title">
+      <h2 id="health-title">Station</h2>
+      <p id="health"></p>
+      <details id="broken" hidden>
+        <summary id="broken-title"></summary>
+        <ul id="broken-list"></ul>
+      </details>
+      <details>
+        <summary>Recent events</summary>
+        <ol id="events"></ol>
+        <p id="no-events" class="quiet">Nothing to report.</p>
+      </details>
+    </section>
+
+    <section aria-labelledby="guide-title">
+      <h2 id="guide-title">Programme guide</h2>
       <p id="frozen" class="quiet" hidden>Nobody is watching, so the channel is paused. These times apply if somebody starts watching now.</p>
-      <ol id="programme"></ol>
+      <details open>
+        <summary>Today</summary>
+        <ol id="programme"></ol>
+      </details>
+      <div id="days"></div>
     </section>
   </main>
 </body>

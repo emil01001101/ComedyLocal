@@ -10,14 +10,16 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Callable
 
+from ..banner import Banner, window
 from ..config import Config
 from ..db import Database
 from ..ffmpeg import Encoder, Tools, choose_encoder, spawn, terminate
+from ..journal import Journal
 from ..library import Library, long_path
 from ..logo import Logo
-from ..schedule import Episode, Item, Schedule
+from ..schedule import Episode, Item, Schedule, number_text
 from ..subtitles import prepare, render
-from . import command, ts
+from . import command, quality, ts
 from .hls import Packager
 from .ring import Chunk, Lagging, Ring
 from .splicer import Run, Splicer
@@ -31,6 +33,8 @@ STALL_TIMEOUT = 20
 MAX_FAILURES = 3
 MAX_HLS_VIEWERS = 500
 HEARTBEAT = 10
+QUALITY_RETRY = 30 * 60    # after lowering the quality; doubled each time the retry fails
+QUALITY_RETRY_MAX = 24 * 3600
 
 
 @dataclass(eq=False)
@@ -45,14 +49,14 @@ class Viewer:
 class Channel:
     def __init__(
         self, config: Config, db: Database, tools: Tools, encoder: Encoder, library: Library,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.time, journal: Journal | None = None,
     ):
         self.config, self.db, self.tools, self.encoder = config, db, tools, encoder
-        self.library, self.clock = library, clock
+        self.library, self.clock, self.journal = library, clock, journal or Journal()
         self.id, self.name = config.channel.id, config.channel.name
         self.schedule = Schedule(config, db, self.id)
         self.preparer = prepare.Preparer(config, tools)
-        self.logo = Logo(config)
+        self.logo, self.banner = Logo(config), Banner(config)
         subtitles = config.subtitles
         ordered = sorted(subtitles.languages, key=lambda code: code != subtitles.default)
         self.layout = ts.Layout(self.name, tuple(config.audio.languages), tuple(ordered))
@@ -73,7 +77,13 @@ class Channel:
         self.head: float | None = None                       # schedule time produced so far
         self._task: asyncio.Task | None = None
         self._watcher: asyncio.Task | None = None
-        self._skip = asyncio.Event()
+        self._interruption = asyncio.Event()                 # ends the FFmpeg process on air...
+        self._reason = ""                                    # ...to "skip" the episode or to "restart" it here
+        self._drawn: tuple | None = None                     # settings visible in the picture on air
+        self._announced: tuple[Item, int] | None = None      # on air, and the episode its banner names
+        self._level = min(int(db.get_state(self.id, "quality", 0)), len(quality.levels(config, encoder)) - 1)
+        self._raised_at, self._retry_wait = float("-inf"), QUALITY_RETRY
+        self._retry_at = time.monotonic() + QUALITY_RETRY
         self._closing = self._stopping = False
 
     # --- the clock of the schedule ---
@@ -116,6 +126,76 @@ class Channel:
     def refresh(self) -> None:
         """After a library scan, and from time to time."""
         self.schedule.refresh(self.settled_until())
+        self._keep_picture_right()
+
+    def settings_changed(self) -> None:
+        self.schedule.prepare(self.settled_until())
+        self._keep_picture_right()
+
+    def replan(self) -> None:
+        self.schedule.replan(self.settled_until())
+        self._keep_picture_right()
+
+    # --- the picture ---
+
+    def quality(self) -> tuple[Config, Encoder, bool]:
+        """The settings to encode with; True if they are lower than configured."""
+        levels = quality.levels(self.config, self.encoder)
+        level = max(0, min(self._level, len(levels) - 1))
+        return *levels[level], level > 0
+
+    def _set_level(self, level: int) -> str:
+        self._level = level
+        self.db.set_state(self.id, "quality", level)
+        config, encoder, _ = self.quality()
+        fast = " with less compression" if encoder is not self.encoder else ""
+        return f"{config.video.width}x{config.video.height}{fast}"
+
+    def _lower_quality(self) -> bool:
+        if self._level + 1 >= len(quality.levels(self.config, self.encoder)):
+            return False
+        now = time.monotonic()
+        failed = now - self._raised_at < 3600
+        self._retry_wait = min(self._retry_wait * 2, QUALITY_RETRY_MAX) if failed else QUALITY_RETRY
+        self._retry_at = now + self._retry_wait
+        self._report(f"The computer cannot keep up: lowering the picture to {self._set_level(self._level + 1)}")
+        return True
+
+    def _raise_quality(self) -> None:
+        self._raised_at = time.monotonic()
+        self._retry_at = self._raised_at + self._retry_wait
+        self._report(f"Trying a better picture again: {self._set_level(self._level - 1)}", logging.INFO)
+
+    def _picture_settings(self) -> tuple:
+        return repr(self.config.logo), repr(self.config.banner)
+
+    def _keep_picture_right(self) -> None:
+        """The logo and the banner are part of the picture FFmpeg is already making: if
+        they are no longer right, it is started again at the same place."""
+        if self._announced is None or self.head is None:
+            return
+        item, announced = self._announced
+        times = window(self.config, item)
+        following = self.schedule.upcoming(item.start, 1)
+        wrong = bool(times and following) and self.head < item.start + times[1] and (
+            following[0].episode.id != announced)
+        if (wrong or self._drawn != self._picture_settings()) and item.end - self.head > 5:
+            self._interrupt("restart")
+
+    def _interrupt(self, reason: str) -> None:
+        if self._reason != "skip":
+            self._reason = reason
+        self._interruption.set()
+
+    def _interrupted(self) -> str:
+        """Why the episode on air was interrupted, if it was; ready for the next time."""
+        reason, self._reason = self._reason, ""
+        self._interruption.clear()
+        return reason
+
+    def _report(self, text: str, level: int = logging.WARNING) -> None:
+        log.log(level, "%s: %s", self.id, text)
+        self.journal.add(text, level >= logging.WARNING)
 
     # --- viewers ---
 
@@ -239,7 +319,7 @@ class Channel:
         if self.pausing:
             self.db.set_state(self.id, "paused_at", self._last_viewer_wall)
             self.db.set_state(self.id, "watched_until", None)
-        self.state, self.head, self.on_air = "stopping", None, None
+        self.state, self.head, self.on_air, self._announced = "stopping", None, None, None
         self._stopping = True
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -270,9 +350,9 @@ class Channel:
             self.schedule.cut(item, moment, moment)
             return True
         visible = self.schedule.at(self.clock())
-        if self._skip.is_set() or visible is None or visible.id != self.on_air.id:
+        if self._reason == "skip" or visible is None or visible.id != self.on_air.id:
             return False
-        self._skip.set()
+        self._interrupt("skip")
         return True
 
     # --- production ---
@@ -280,16 +360,15 @@ class Channel:
     async def _produce(self) -> None:
         failures, failed_item = 0, None
         self.head = self.clock()
-        self._skip.clear()
+        self._interrupted()
         while True:
             try:
                 now = self.clock()
                 if self.head < now - MAX_LAG:
-                    log.warning("%s: %.0f s behind the schedule, jumping to the present",
-                                self.id, now - self.head)
+                    self._report("Behind the schedule, jumping to the present")
                     self.head = now
                 elif self.head > now + self.config.ffmpeg.buffer_seconds + MAX_LAG:
-                    log.warning("%s: the computer's clock was set back, following it", self.id)
+                    self._report("The computer's clock was set back, following it")
                     self.head = now
                 item = self.schedule.at(self.head)
                 if item is None and not self.library.scanning:   # never plan with half a library
@@ -305,18 +384,21 @@ class Channel:
                 if not await asyncio.to_thread(long_path(source).is_file):
                     if not await asyncio.to_thread(self.library.available):
                         self.state = "media folder unavailable"
-                        log.error("%s: the media folder is not available", self.id)
+                        self._report("The media folder is not available", logging.ERROR)
                         await asyncio.sleep(5)
                         continue
                     log.warning("%s: %s is gone, moving on", self.id, item.episode.path)
-                    self.library.mark_missing(item.episode.id)
+                    self.journal.add(f"{_name(item.episode)} is gone, moving on", warning=True)
+                    await self.library.mark_missing(item.episode)
                     self.schedule.cut(item, self.head, self.head)
                     self.schedule.refresh(self.head)
                     continue
 
                 problem = await self._air(item)
-                if self._skip.is_set():
-                    self._skip.clear()
+                reason = self._interrupted()
+                if reason == "restart":
+                    continue
+                if reason == "skip":
                     log.info("%s: skipping the rest of %s", self.id, item.episode.path)
                     self.schedule.cut(item, self.head, self.head)
                     problem = None
@@ -331,8 +413,11 @@ class Channel:
                 if failures == MAX_FAILURES - 1 and self.encoder.kind != "cpu":
                     # Perhaps it is not the file: graphics drivers can stop working at any time.
                     self.encoder = await choose_encoder(self.tools, self.config.video)
+                    self._level = 0
+                    self._report(f"FFmpeg failed repeatedly; the encoder is now {self.encoder.codec}")
                 if failures >= MAX_FAILURES:
                     log.error("%s: giving up on %s", self.id, item.episode.path)
+                    self.journal.add(f"{_name(item.episode)} cannot be aired, moving on", warning=True)
                     self.schedule.cut(item, self.head, self.head)
                 await asyncio.sleep(0.5 * failures)
             except asyncio.CancelledError:
@@ -349,16 +434,26 @@ class Channel:
         if remaining < 1.5 / self.config.video.fps:
             self.head = item.end + 0.001
             return None
+        if self._reason == "restart":                    # everything is read afresh below anyway
+            self._interrupted()
+        if self._level and not position and time.monotonic() >= self._retry_at:
+            self._raise_quality()
+        config, encoder, _ = self.quality()
         episode = item.episode
         preparation = self.preparer.start(episode)
-        for following in self.schedule.upcoming(item.start, 2):
-            self.preparer.start(following.episode)
+        following = self.schedule.upcoming(item.start, 2)
+        for later in following:
+            self.preparer.start(later.episode)
+        self._drawn = self._picture_settings()
+        self._announced = (item, following[0].episode.id) if following else None
         burn = await self._burn(episode, position, preparation)
-        overlay = await asyncio.to_thread(self.logo.overlay)
+        logo = await asyncio.to_thread(self.logo.overlay, config.video)
+        banner = await asyncio.to_thread(
+            self.banner.overlay, item, following[0].episode, position, config) if following else None
         burst = self.config.ffmpeg.buffer_seconds + self.clock() - start
         args = command.build(
-            self.config, self.tools, self.encoder, self.library.path_of(episode.path), episode.media,
-            position, remaining, burst, overlay, burn,
+            config, self.tools, encoder, self.library.path_of(episode.path), episode.media,
+            position, remaining, burst, logo, burn, banner,
         )
         log.info("%s: %s from %.1f s", self.id, episode.path, position)
         self.on_air = item
@@ -370,8 +465,10 @@ class Channel:
         self.starts += 1
         errors: deque[str] = deque(maxlen=5)
         reader = asyncio.create_task(_read_errors(process.stderr, errors))
-        skipped = asyncio.create_task(self._skip.wait())
+        interrupted = asyncio.create_task(self._interruption.wait())
+        self.hls.expect(encoder.args(config.video) + [config.video.width, config.video.height])
         run = self.splicer.begin(position, start)
+        pace: quality.Pace | None = quality.Pace(config.ffmpeg.buffer_seconds)
         problem = None
         try:
             attached = False
@@ -381,7 +478,7 @@ class Channel:
                     attached = True
                 try:
                     async with asyncio.timeout(STALL_TIMEOUT):
-                        data = await _unless(skipped, process.stdout.read(65536))
+                        data = await _unless(interrupted, process.stdout.read(65536))
                 except TimeoutError:
                     problem = f"no output for {STALL_TIMEOUT} s"
                     break
@@ -391,16 +488,22 @@ class Channel:
                 if run.frames:
                     self.state = "running"
                     self.head = self._wall_after(run)
+                    if pace and pace.too_slow(time.monotonic(), self.head - self.clock()):
+                        pace = None
+                        if self._lower_quality():
+                            self._interrupt("restart")
+                        else:
+                            self._report("The computer cannot keep up, and the picture cannot be lowered further")
         finally:
-            skipped.cancel()
+            interrupted.cancel()
             self.splicer.end()
             await asyncio.shield(terminate(
-                process, 0.5 if self._skip.is_set() or problem else 2, (process.stdout,)))
+                process, 0.5 if self._reason or problem else 2, (process.stdout,)))
             self.process = None
             await asyncio.gather(reader, return_exceptions=True)
         if run.frames:
             self.head = self._wall_after(run)
-        if self._skip.is_set() or problem:
+        if self._reason or problem:
             return problem
         missing = item.end - self.head
         details = "; ".join(errors) or "no message"
@@ -434,7 +537,7 @@ class Channel:
             target = self.config.data_dir / "cache" / f"burn-{self.id}.sup"
             clear = render.clear_screen(self.config.video.width, self.config.video.height)
             target.write_bytes(prepare.trim_sup(track.sup_file.read_bytes(), position, clear))
-            return command.Burn(file=target)
+            return command.Burn(file=target, size=(self.config.video.width, self.config.video.height))
 
         return await asyncio.to_thread(trim)
 
@@ -448,6 +551,10 @@ class Channel:
 
     def audio(self, index: int, pts: int, frame: bytes) -> None:
         self.hls.audio(index, pts, frame)
+
+
+def _name(episode: Episode) -> str:
+    return " ".join(part for part in (episode.series, number_text(episode)) if part)
 
 
 async def _unless(stop: asyncio.Task, work):

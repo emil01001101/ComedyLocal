@@ -8,6 +8,9 @@
 media_dir = ""
 # Rescan the folder every N minutes (0 = only at startup and on demand).
 rescan_minutes = 30
+# In between, look every N seconds whether files were added, changed or removed, and
+# rescan as soon as they are completely copied (0 = off).
+watch_seconds = 60
 # Shows (folder names) that must never be aired.
 exclude = []
 # Air "Season 00" / specials too?
@@ -52,6 +55,15 @@ opacity = 0.7
 # Distance from the picture edges, in pixels.
 margin = 48
 
+# "Up next" and the name of the next episode, shown for a moment towards the end.
+[banner]
+enabled = true
+text = "Up next"
+# How long it stays on the screen.
+seconds = 15
+# How many seconds before the end of the episode it appears.
+before_end = 120
+
 [video]
 # Every episode is sent at this size. Full HD (1920x1080) is the maximum;
 # larger files, such as 4K, are reduced to it.
@@ -65,6 +77,9 @@ bitrate_kbps = 5000
 encoder = "auto"
 # libx264 speed/quality trade-off (only for the cpu encoder).
 x264_preset = "veryfast"
+# If the computer cannot keep up, lower the quality of the picture until it can,
+# and try the full quality again later.
+adapt = true
 
 [audio]
 # Audio tracks of the channel, in order. Always present, on every episode.

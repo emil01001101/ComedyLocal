@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Iterable
 
 from . import __version__
-from .schedule import Episode
+from .schedule import number_text
 from .stream.channel import Channel
 
 PAST_HOURS = 3
@@ -27,12 +27,6 @@ def m3u(channels: Iterable[Channel], base: str, hls: bool = False) -> str:
         lines.append(f'#EXTINF:-1 tvg-id="{channel.id}" tvg-name="{name}"{logo} group-title="{group}",{name}')
         lines.append(f"{base}/live/{channel.id}.{'m3u8' if hls else 'ts'}")
     return "\n".join(lines) + "\n"
-
-
-def number_text(episode: Episode) -> str:
-    """S01E02, or as much of it as is known."""
-    season = f"S{episode.season:02}" if episode.season is not None else ""
-    return season + f"E{episode.number:02}" if episode.number is not None else season
 
 
 def _xml_text(value: str) -> str:

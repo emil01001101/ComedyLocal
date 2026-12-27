@@ -13,10 +13,11 @@ LOUDNORM_DELAY = 3.0       # loudnorm looks this far ahead before it lets sound 
 
 @dataclass(frozen=True)
 class Overlay:
-    """A ready-made logo picture and its place on the final frame."""
+    """A ready-made picture (logo, banner) and its place on the final frame."""
     file: Path
     x: int
     y: int
+    visible: tuple[float, float] | None = None       # from, to: seconds of this stretch; None = always
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class Burn:
     """Subtitles drawn into the picture: a prepared file, or an image track."""
     file: Path | None = None
     track: int | None = None
+    size: tuple[int, int] | None = None              # of the frame the file was made for, if different
 
 
 def choose_audio(media: dict, wanted: list[str], untagged: str) -> list[int | None]:
@@ -81,7 +83,7 @@ def video_chain(config: Config, source: dict) -> str:
 def build(
     config: Config, tools: Tools, encoder: Encoder, source: Path, media: dict,
     position: float, duration: float, burst: float,
-    logo: Overlay | None = None, burn: Burn | None = None,
+    logo: Overlay | None = None, burn: Burn | None = None, banner: Overlay | None = None,
 ) -> list[str]:
     """``burst``: seconds to deliver at full speed before settling at normal speed."""
     video, audio = config.video, config.audio
@@ -102,17 +104,26 @@ def build(
     picture = "picture"
     if burn is not None:
         if burn.file is not None:
-            args += ["-canvas_size", f"{video.width}x{video.height}", "-i", str(burn.file)]
-            graph.append(f"[{inputs}:s:0]null[words]")
+            size = (video.width, video.height)
+            canvas = burn.size or size
+            args += ["-canvas_size", f"{canvas[0]}x{canvas[1]}", "-i", str(burn.file)]
+            fit = "null" if canvas == size else f"scale={video.width}:{video.height}"
+            graph.append(f"[{inputs}:s:0]{fit}[words]")
             inputs += 1
         else:
             graph.append(f"[0:s:{burn.track}]scale={video.width}:{video.height}[words]")
         graph.append(f"[{picture}][words]overlay=eof_action=pass[subtitled]")
         picture = "subtitled"
-    if logo is not None:
-        args += ["-i", str(logo.file)]
-        graph.append(f"[{picture}][{inputs}:v]overlay={logo.x}:{logo.y}:eof_action=repeat[branded]")
-        picture = "branded"
+    for name, overlay in (("branded", logo), ("announced", banner)):
+        if overlay is None:
+            continue
+        args += ["-i", str(overlay.file)]
+        when = ""
+        if overlay.visible:
+            when = f":enable='between(t,{overlay.visible[0]:.3f},{overlay.visible[1]:.3f})'"
+        graph.append(
+            f"[{picture}][{inputs}:v]overlay={overlay.x}:{overlay.y}:eof_action=repeat{when}[{name}]")
+        picture = name
         inputs += 1
     graph.append(f"[{picture}]format=yuv420p{encoder.filter_suffix}[v]")
 

@@ -14,6 +14,7 @@ from . import languages, naming
 from .config import Config
 from .db import Database
 from .ffmpeg import Tools, run
+from .schedule import Episode
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class ScanResult:
     probed: int = 0
     broken: int = 0
     missing: int = 0
+    returned: int = 0
     series: int = 0
     finished_at: float = field(default_factory=time.time)
 
@@ -97,7 +99,7 @@ def _sidecars(path: Path, listing: dict[Path, list[os.DirEntry]]) -> list[dict]:
     return sorted(result, key=lambda s: s["file"])
 
 
-def walk(media_dir: Path, include_specials: bool) -> list[Found]:
+def walk(media_dir: Path, include_specials: bool, quiet: bool = False) -> list[Found]:
     """List every candidate episode. Raises OSError if the folder is unreadable."""
     found: list[Found] = []
     media_dir = long_path(media_dir)
@@ -106,7 +108,8 @@ def walk(media_dir: Path, include_specials: bool) -> list[Found]:
         listing: dict[Path, list[os.DirEntry]] = {}
 
         def failed(exc: OSError) -> None:
-            log.warning("Cannot read a folder of %s: %s", show.name, exc.strerror)
+            log.log(logging.DEBUG if quiet else logging.WARNING,
+                    "Cannot read a folder of %s: %s", show.name, exc.strerror)
 
         for folder, subfolders, files in os.walk(show.path, onerror=failed):
             subfolders[:] = sorted(
@@ -144,6 +147,11 @@ def walk(media_dir: Path, include_specials: bool) -> list[Found]:
                     sidecars, kind == "maybe",
                 ))
     return found
+
+
+def fingerprint(found: list[Found]) -> int:
+    """Changes whenever a file is added, removed, or still growing."""
+    return hash(frozenset((item.relative, item.signature) for item in found))
 
 
 def parse_probe(data: dict) -> tuple[float, dict]:
@@ -228,6 +236,7 @@ class Library:
         self.tools = tools
         self.scanning = False
         self.last_result: ScanResult | None = None
+        self.scanned: int | None = None              # fingerprint of the folder at the last scan
         self._lock = asyncio.Lock()
 
     def path_of(self, relative: str) -> Path:
@@ -240,6 +249,20 @@ class Library:
                 return any(True for _ in entries)
         except OSError:
             return False
+
+    def look(self) -> int | None:
+        """The fingerprint of the folder right now, without opening any file."""
+        try:
+            return fingerprint(walk(self.config.media_dir, self.config.library.include_specials, quiet=True))
+        except OSError:
+            return None
+
+    def problems(self, limit: int = 50) -> list[dict]:
+        """The files that cannot be aired, by the name of the episode."""
+        rows = self.db.query(
+            "SELECT series, season, episode, title FROM episodes WHERE status='broken'"
+            " ORDER BY series, season, episode, title LIMIT ?", limit)
+        return [dict(row) for row in rows]
 
     async def scan(self) -> ScanResult:
         """Bring the database up to date; only new or changed files are probed."""
@@ -257,6 +280,7 @@ class Library:
         found = await asyncio.to_thread(
             walk, self.config.media_dir, self.config.library.include_specials
         )
+        self.scanned = fingerprint(found)
         known = {row["path"]: row for row in self.db.query("SELECT * FROM episodes")}
         if not found and any(row["status"] == "ok" for row in known.values()):
             # Most likely an unplugged disk or an unmounted share.
@@ -281,6 +305,10 @@ class Library:
                     log.log(logging.DEBUG if again else logging.WARNING,
                             "Skipping a broken file: %s (%s)", item.relative, error)
                 result.probed += 1
+                before = known.get(item.relative)
+                if status == "ok" and before and (before["status"] == "missing" or (
+                        before["status"] == "broken" and before["signature"] == item.signature)):
+                    result.returned += 1             # not a new file: a disk or a share was away
                 name = item.name
                 self.db.execute(
                     "INSERT INTO episodes(path, series, season, episode, title, sort_key, signature,"
@@ -321,5 +349,11 @@ class Library:
         )
         return result
 
-    def mark_missing(self, episode_id: int) -> None:
-        self.db.execute("UPDATE episodes SET status='missing' WHERE id=?", episode_id)
+    async def mark_missing(self, episode: Episode) -> None:
+        """A file is gone when it should be aired. Often the whole show is, so look at all of
+        it: finding out one episode at a time would cost the show its place."""
+        rows = self.db.query("SELECT id, path FROM episodes WHERE series=? AND status='ok'", episode.series)
+        gone = await asyncio.to_thread(lambda: [
+            row["id"] for row in rows if not long_path(self.path_of(row["path"])).is_file()])
+        for episode_id in {episode.id, *gone}:
+            self.db.execute("UPDATE episodes SET status='missing' WHERE id=?", episode_id)

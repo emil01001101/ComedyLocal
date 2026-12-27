@@ -26,6 +26,7 @@ class ConfigError(Exception):
 class LibraryConfig:
     media_dir: str = ""
     rescan_minutes: int = 30
+    watch_seconds: float = 60
     exclude: list[str] = field(default_factory=list)
     include_specials: bool = False
 
@@ -65,6 +66,14 @@ class LogoConfig:
 
 
 @dataclass
+class BannerConfig:
+    enabled: bool = True
+    text: str = "Up next"
+    seconds: float = 15
+    before_end: float = 120
+
+
+@dataclass
 class VideoConfig:
     width: int = 1920
     height: int = 1080
@@ -72,6 +81,7 @@ class VideoConfig:
     bitrate_kbps: int = 5000
     encoder: str = "auto"
     x264_preset: str = "veryfast"
+    adapt: bool = True
 
 
 @dataclass
@@ -107,6 +117,7 @@ class Config:
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     logo: LogoConfig = field(default_factory=LogoConfig)
+    banner: BannerConfig = field(default_factory=BannerConfig)
     video: VideoConfig = field(default_factory=VideoConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     subtitles: SubtitleConfig = field(default_factory=SubtitleConfig)
@@ -133,7 +144,16 @@ class Config:
 SECTIONS = [f.name for f in fields(Config) if f.name != "base_dir"]
 
 
-def _check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
+def _is_text(value: str) -> bool:
+    """JSON can contain halves of characters, which cannot be stored or sent."""
+    try:
+        value.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
     if isinstance(default, bool):
         if isinstance(value, bool):
             return value
@@ -142,18 +162,18 @@ def _check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
         # TOML "48" and "48.0" are both fine wherever the value makes sense.
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             errors.append(f"{where}: expected a number, got {value!r}")
-        elif not math.isfinite(value):
+        elif isinstance(value, float) and not math.isfinite(value):
             errors.append(f"{where}: expected a number, got {value!r}")
         elif isinstance(default, int) and value == int(value):
             return int(value)
         else:
             return value
     elif isinstance(default, str):
-        if isinstance(value, str):
+        if isinstance(value, str) and _is_text(value):
             return value.strip()
         errors.append(f'{where}: expected text in quotes, got {value!r}')
     elif isinstance(default, list):
-        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        if isinstance(value, list) and all(isinstance(v, str) and _is_text(v) for v in value):
             return [v.strip() for v in value]
         errors.append(f'{where}: expected a list of texts, e.g. ["ron", "eng"]')
     return default
@@ -177,15 +197,15 @@ def from_dict(data: dict[str, Any], base_dir: Path) -> Config:
             if key not in known:
                 errors.append(f"{where}: unknown option (known: {', '.join(sorted(known))})")
                 continue
-            setattr(section, key, _check_type(where, getattr(section, key), value, errors))
+            setattr(section, key, check_type(where, getattr(section, key), value, errors))
     if not errors:
-        _validate(config, errors)
+        validate(config, errors)
     if errors:
         raise ConfigError("Invalid configuration:\n" + "\n".join(f"  - {e}" for e in errors))
     return config
 
 
-def _validate(config: Config, errors: list[str]) -> None:
+def validate(config: Config, errors: list[str]) -> None:
     def between(where: str, value: float, low: float, high: float) -> None:
         if not low <= value <= high:
             errors.append(f"{where}: must be between {low} and {high}, got {value}")
@@ -210,6 +230,8 @@ def _validate(config: Config, errors: list[str]) -> None:
     elif not config.media_dir.is_dir() and not config.database.exists():
         errors.append(f"[library] media_dir: folder not found: {config.media_dir}")
     between("[library] rescan_minutes", config.library.rescan_minutes, 0, 100_000)
+    if config.library.watch_seconds:
+        between("[library] watch_seconds", config.library.watch_seconds, 1, 86400)
     between("[server] port", config.server.port, 1, 65535)
     integer("[server] port", config.server.port)
 
@@ -230,6 +252,11 @@ def _validate(config: Config, errors: list[str]) -> None:
     between("[logo] opacity", config.logo.opacity, 0, 1)
     between("[logo] margin", config.logo.margin, 0, 500)
     integer("[logo] margin", config.logo.margin)
+
+    if len(config.banner.text) > 40:
+        errors.append("[banner] text: use at most 40 characters")
+    between("[banner] seconds", config.banner.seconds, 3, 60)
+    between("[banner] before_end", config.banner.before_end, 5, 1800)
 
     video = config.video
     between("[video] width", video.width, 160, 1920)       # never more than Full HD
@@ -278,7 +305,7 @@ def load(path: Path, media_dir: str | None = None) -> Config:
             f"{path} is not valid TOML: {exc}\n"
             "  Hint: Windows paths need single quotes, e.g. media_dir = 'D:\\Series'"
         ) from None
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}") from None
     if media_dir and isinstance(data.setdefault("library", {}), dict):
         data["library"]["media_dir"] = media_dir

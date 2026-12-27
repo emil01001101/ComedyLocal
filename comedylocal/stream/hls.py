@@ -30,6 +30,7 @@ class Segment:
     video: bytearray = field(default_factory=bytearray)
     audio: list[list[tuple[int, bytes]]] = field(default_factory=list)
     end: int = 0
+    era: int = 0               # grows whenever the format of the picture changes
 
     @property
     def duration(self) -> float:
@@ -41,12 +42,19 @@ class Packager:
         self.layout = layout
         self.segments: deque[Segment] = deque(maxlen=WINDOW)
         self._tables = layout.video_tables()
-        self._next = 0
+        self._next = self._era = 0
+        self._format: object = None
         self._open: Segment | None = None
         self._waiting: Segment | None = None
         self._sound: list[deque[tuple[int, bytes]]] = [deque() for _ in layout.audio]
         self._sound_until = [0] * len(layout.audio)
         self._news = asyncio.Event()
+
+    def expect(self, format: object) -> None:
+        """Call before every run: players must be told when the picture's format changes."""
+        if self._format not in (None, format):
+            self._era += 1
+        self._format = format
 
     # --- fed by the splicer ---
 
@@ -56,7 +64,7 @@ class Packager:
                 self._publish()
                 self._open.end = pts
                 self._waiting = self._open
-            self._open = Segment(self._next, pts, run)
+            self._open = Segment(self._next, pts, run, era=self._era)
             self._next += 1
             self._open.video += self._numbered_tables(self._open.number)
         if self._open is not None:
@@ -75,7 +83,7 @@ class Packager:
     def reset(self) -> None:
         """The channel stopped: nothing old may be served to the next viewer."""
         self.segments.clear()
-        self._open = self._waiting = None
+        self._open = self._waiting = self._format = None
         for frames in self._sound:
             frames.clear()
 
@@ -141,7 +149,13 @@ class Packager:
             "#EXTM3U", "#EXT-X-VERSION:6", f"#EXT-X-TARGETDURATION:{TARGET_DURATION}",
             f"#EXT-X-MEDIA-SEQUENCE:{self.segments[0].number if self.segments else self._next}",
         ]
+        era = self.segments[0].era if self.segments else self._era
+        if era:
+            lines.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{era}")
         for segment in self.segments:
+            if segment.era != era:
+                era = segment.era
+                lines.append("#EXT-X-DISCONTINUITY")
             lines += [f"#EXTINF:{segment.duration:.5f},", f"{track}-{segment.number}.{extension}?s={token}"]
         return "\n".join(lines) + "\n"
 

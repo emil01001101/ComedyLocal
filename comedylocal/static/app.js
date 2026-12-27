@@ -52,24 +52,52 @@ function show() {
     : library.episodes === null
       ? ""
       : `${library.episodes} episodes in ${library.shows} shows` +
-        (library.broken ? `; ${library.broken} files cannot be read (see the server log).` : "."));
+        (library.broken ? `; ${library.broken} of the files cannot be read (see “Station” below).` : "."));
   showProgress();
 
-  const rows = status.programme.map((item, index) => {
-    const row = document.createElement("li");
-    if (index === 0 && now) row.setAttribute("aria-current", "true");
-    const start = document.createElement("time");
-    start.dateTime = new Date(item.start * 1000).toISOString();
-    start.textContent = time(item.start);
-    const name = document.createElement("span");
-    name.textContent = [item.show, episodeText(item)].filter(Boolean).join(" · ");
-    row.append(start, name);
-    return row;
-  });
-  const list = $("programme");
+  showHealth();
+  update($("programme"), status.programme.map((item, index) => programmeRow(item, index === 0 && now)));
+}
+
+/** Replace the rows of a list only if they differ, so that a selection in it survives. */
+function update(list, rows) {
   const changed = rows.length !== list.children.length ||
     rows.some((row, index) => !row.isEqualNode(list.children[index]));
   if (changed) list.replaceChildren(...rows);
+}
+
+function timedRow(seconds, label, content) {
+  const row = document.createElement("li");
+  const start = document.createElement("time");
+  start.dateTime = new Date(seconds * 1000).toISOString();
+  start.textContent = label;
+  const name = document.createElement("span");
+  name.textContent = content;
+  row.append(start, name);
+  return row;
+}
+
+function programmeRow(item, current) {
+  const row = timedRow(item.start, time(item.start), [item.show, episodeText(item)].filter(Boolean).join(" · "));
+  if (current) row.setAttribute("aria-current", "true");
+  return row;
+}
+
+function duration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 48) return `${Math.floor(hours / 24)} days`;
+  return hours ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
+}
+
+function showHealth() {
+  const { ffmpeg, started, time: now } = status;
+  const parts = [`Running for ${duration(now - started)}.`];
+  parts.push(ffmpeg.running
+    ? `Picture: ${ffmpeg.width}×${ffmpeg.height}${ffmpeg.lowered ? ", lowered because the computer could not keep up" : ""}.`
+    : "Nobody is watching, so nothing is being encoded.");
+  if (ffmpeg.ahead !== null) parts.push(`${Math.max(0, ffmpeg.ahead).toFixed(0)} seconds are ready in advance.`);
+  text("health", parts.join(" "));
 }
 
 async function refresh() {
@@ -89,9 +117,181 @@ async function keepFresh() {
   setTimeout(keepFresh, 5000);
 }
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+// --- the rest of the guide and the events: seldom different, so asked for less often ---
+
+const dayName = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+const moment = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+
+async function get(path) {
+  const response = await fetch(path, { cache: "no-store" });
+  if (!response.ok) throw new Error(response.status);
+  return response.json();
+}
+
+function showDays(programme) {
+  const shown = status.programme.at(-1)?.start ?? 0;
+  const days = Map.groupBy
+    ? Map.groupBy(programme.filter((item) => item.start > shown + 1), (item) => dayName.format(item.start * 1000))
+    : programme.filter((item) => item.start > shown + 1).reduce((map, item) => {
+      const day = dayName.format(item.start * 1000);
+      return map.set(day, [...(map.get(day) ?? []), item]);
+    }, new Map());
+  const existing = new Map([...$("days").children].map((details) => [details.dataset.day, details]));
+  for (const [day, details] of existing) if (!days.has(day)) details.remove();
+  for (const [day, items] of days) {
+    let details = existing.get(day);
+    if (!details) {
+      details = document.createElement("details");
+      details.dataset.day = day;
+      const summary = document.createElement("summary");
+      summary.textContent = day;
+      details.append(summary, document.createElement("ol"));
+      $("days").append(details);
+    }
+    update(details.lastElementChild, items.map((item) => programmeRow(item, false)));
+  }
+}
+
+function showEvents({ events, broken }) {
+  $("no-events").hidden = events.length > 0;
+  update($("events"), events.map((event) => {
+    const times = event.count > 1 ? ` (${event.count} times)` : "";
+    const row = timedRow(event.time, moment.format(event.time * 1000), event.text + times);
+    if (event.warning) row.className = "warning";
+    return row;
+  }));
+  $("broken").hidden = !broken.length;
+  text("broken-title", `Episodes that cannot be played (${status.library.broken ?? broken.length})`);
+  update($("broken-list"), broken.map((item) => {
+    const row = document.createElement("li");
+    const pad = (value) => String(value).padStart(2, "0");
+    const number = (item.season === null ? "" : `S${pad(item.season)}`) +
+      (item.episode === null ? "" : `E${pad(item.episode)}`);
+    row.textContent = [item.show, number, item.title].filter(Boolean).join(" · ");
+    return row;
+  }));
+}
+
+async function refreshRest() {
+  if (!status) return;
+  try {
+    const [guide, health, settings] = await Promise.all([get("/api/guide"), get("/api/health"), get("/api/settings")]);
+    showDays(guide.programme);
+    showEvents(health);
+    if (!edited) showSettings(settings);
+  } catch { /* the status line already says that the server does not answer */ }
+}
+
+async function keepRestFresh() {
+  if (!document.hidden) await refreshRest();
+  setTimeout(keepRestFresh, status ? 30000 : 1000);
+}
+
+// --- settings ---
+
+let edited = false; // by the user and not saved yet: then the server's values must not replace them
+const sameName = (name) => name.normalize("NFC").trim().toLowerCase(); // as the server compares them
+let absent = { exclude: [], manual_order: [] }; // chosen earlier, for shows that are not in the library now
+
+function showSettings({ shows, settings }) {
+  const { library, schedule, logo, banner } = settings;
+  const known = new Set(shows.map((show) => sameName(show.name)));
+  const missing = (names) => names.filter((name) => !known.has(sameName(name)));
+  absent = { exclude: missing(library.exclude), manual_order: missing(schedule.manual_order) };
+  const place = new Map(schedule.manual_order.map((name, index) => [sameName(name), index]));
+  const rank = (show) => place.get(sameName(show.name)) ?? Infinity;
+  const sorted = shows.map((show, index) => [show, index])
+    .sort(([a, i], [b, j]) => (rank(a) === rank(b) ? i - j : rank(a) - rank(b)));
+  const signature = JSON.stringify([shows, settings]);
+  if ($("settings").dataset.shown === signature) return;
+  $("settings").dataset.shown = signature;
+
+  $("shows").replaceChildren(...sorted.map(([show]) => showRow(show)));
+  document.querySelector(`input[name=order][value=${schedule.order}]`).checked = true;
+  $("block").value = schedule.block_size;
+  $("logo-on").checked = logo.enabled;
+  $("corner").value = logo.corner;
+  $("banner-on").checked = banner.enabled;
+  $("banner-text").value = banner.text;
+  showMoving();
+  $("settings").hidden = !shows.length;
+}
+
+function showRow(show) {
+  const row = document.createElement("li");
+  const label = document.createElement("label");
+  label.className = "choice";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.value = show.name;
+  box.checked = show.on_air;
+  const amount = document.createElement("span");
+  amount.className = "quiet";
+  amount.textContent = `${show.episodes} ${show.episodes === 1 ? "episode" : "episodes"}, ${duration(show.seconds)}`;
+  const description = document.createElement("span");
+  description.append(`${show.name} `, amount);
+  label.append(box, description);
+  const buttons = [["Up", -1], ["Down", 1]].map(([name, step]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "move";
+    button.textContent = name;
+    button.setAttribute("aria-label", `${name}: ${show.name}`);
+    button.addEventListener("click", () => {
+      const other = step < 0 ? row.previousElementSibling : row.nextElementSibling;
+      if (!other) return;
+      if (step < 0) other.before(row); else other.after(row);
+      button.focus();
+      edited = true;
+      say("saved", `${show.name} is now number ${[...$("shows").children].indexOf(row) + 1}`);
+    });
+    return button;
+  });
+  row.append(label, ...buttons);
+  return row;
+}
+
+function showMoving() {
+  $("shows").classList.toggle("movable", document.querySelector("input[name=order]:checked")?.value === "manual");
+}
+
+$("settings").addEventListener("input", () => { edited = true; showMoving(); });
+
+$("settings").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const boxes = [...$("shows").querySelectorAll("input")];
+  const order = document.querySelector("input[name=order]:checked").value;
+  const changes = {
+    library: { exclude: [...boxes.filter((box) => !box.checked).map((box) => box.value), ...absent.exclude] },
+    schedule: { block_size: Number($("block").value), order },
+    logo: { enabled: $("logo-on").checked, corner: $("corner").value },
+    banner: { enabled: $("banner-on").checked, text: $("banner-text").value.trim() },
+  };
+  if (order === "manual") {
+    changes.schedule.manual_order = [...boxes.map((box) => box.value), ...absent.manual_order];
+  }
+  $("save").disabled = true;
+  try {
+    const response = await fetch("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+    });
+    const answer = await response.json();
+    if (response.ok) {
+      edited = false;
+      delete $("settings").dataset.shown;
+      await refresh();
+      await refreshRest();
+    }
+    say("saved", response.ok ? answer.message : answer.detail);
+  } catch {
+    say("saved", "The server does not answer; nothing was saved");
+  } finally {
+    $("save").disabled = false;
+  }
+});
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().then(refreshRest); });
 setInterval(showProgress, 1000);
-keepFresh();
 
 // --- messages, copying, actions ---
 
@@ -143,6 +343,7 @@ async function act(path) {
     if (!response.ok) throw new Error(response.status);
     say("answer", (await response.json()).message);
     await refresh();
+    await refreshRest();
   } catch {
     say("answer", "That did not work");
   }
@@ -150,6 +351,7 @@ async function act(path) {
 
 $("next").addEventListener("click", () => act("/api/next"));
 $("rescan").addEventListener("click", () => act("/api/rescan"));
+$("replan").addEventListener("click", () => act("/api/replan"));
 
 // --- player: loaded and started only on request, because watching starts FFmpeg ---
 
@@ -224,3 +426,5 @@ $("watch").addEventListener("click", async () => {
   play();
   video.focus();
 });
+
+keepFresh().then(keepRestFresh);

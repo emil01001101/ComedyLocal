@@ -1,0 +1,333 @@
+"""What can be changed while the channel is on air, by the user or by the station itself."""
+
+import asyncio
+import re
+
+import pytest
+from PIL import Image
+
+from comedylocal.banner import Banner, window
+from comedylocal.config import ConfigError
+from comedylocal.db import Database
+from comedylocal.ffmpeg import Encoder
+from comedylocal.journal import Journal
+from comedylocal.library import Library
+from comedylocal.schedule import Episode, Item
+from comedylocal.settings import Settings
+from comedylocal.stream import quality
+from conftest import make_clip, make_config
+from pipeline import packets
+from test_channel import Player, clips, scenario, until  # noqa: F401 (clips is a fixture)
+from test_web import serving, shows  # noqa: F401 (shows is a fixture)
+
+
+# --- settings ---
+
+def test_page_settings_survive_a_restart_until_the_file_changes(tmp_path):
+    db = Database(":memory:")
+    settings = Settings(make_config(tmp_path), db, "c")
+    settings.change({"library": {"exclude": ["A"]}, "schedule": {"block_size": 2}})
+    assert settings.config.library.exclude == ["A"] and settings.config.schedule.block_size == 2
+
+    again = make_config(tmp_path)
+    Settings(again, db, "c")
+    assert again.library.exclude == ["A"] and again.schedule.block_size == 2
+
+    edited = make_config(tmp_path, schedule={"block_size": 6})       # the user edits config.toml afterwards
+    Settings(edited, db, "c")
+    assert edited.schedule.block_size == 6 and edited.library.exclude == ["A"]
+
+    back = make_config(tmp_path)                                     # and then takes that back
+    Settings(back, db, "c")
+    assert back.schedule.block_size == 4 and back.library.exclude == ["A"]
+
+
+@pytest.mark.parametrize("wrong", [
+    [], {"server": {"port": 1}}, {"library": {"media_dir": "/"}}, {"library": ["exclude"]},
+    {"schedule": {"block_size": 0}}, {"schedule": {"block_size": "4"}}, {"schedule": {"order": "x"}},
+    {"library": {"exclude": [1]}}, {"logo": {"corner": None}}, {"banner": {"text": "x" * 500}},
+    {"library": {"exclude": ["x"] * 10_001}}, {"banner": {"text": "Hi \ud800"}},
+    {"library": {"exclude": ["\ud800"]}}, {"schedule": {"block_size": 10 ** 400}},
+])
+def test_wrong_settings_change_nothing(tmp_path, wrong):
+    db = Database(":memory:")
+    settings = Settings(make_config(tmp_path), db, "c")
+    before = settings.current()
+    if isinstance(wrong, dict):
+        wrong = {"logo": {"enabled": True}, **wrong} if "logo" not in wrong else wrong
+    with pytest.raises(ConfigError):
+        settings.change(wrong)
+    assert settings.current() == before and not db.get_state("c", "page_settings")
+
+
+# --- quality ---
+
+def test_quality_levels(tmp_path):
+    def sizes(encoder, **video):
+        config = make_config(tmp_path, video={"width": 1920, "height": 1080, "x264_preset": "veryfast", **video})
+        return [(c.video.width, c.video.height) for c, _ in quality.levels(config, encoder)]
+    cpu = Encoder("cpu", "libx264", options=["-preset", "veryfast"])
+    full, medium, half = (1920, 1080), (1280, 720), (960, 540)
+    assert sizes(cpu) == [full, full, medium, half]
+    assert quality.levels(make_config(tmp_path, video={"x264_preset": "veryfast"}), cpu)[1][1].options[1] == "ultrafast"
+    assert sizes(Encoder("vaapi", "h264_vaapi")) == [full, medium, half]
+    assert sizes(cpu, adapt=False) == [full]
+    assert sizes(cpu, width=640, height=360, x264_preset="ultrafast") == [(640, 360)]
+
+
+def test_only_a_lasting_delay_counts_as_too_slow():
+    def noticed(ahead, seconds=300):
+        pace = quality.Pace(8)
+        return next((t for t in range(seconds) if pace.too_slow(t, ahead(t))), None)
+    assert noticed(lambda t: 8) is None                                        # as it should be
+    assert noticed(lambda t: 8 if t % 60 > 8 else 0.5 + t % 60 / 10) is None    # hiccups, made good
+    assert noticed(lambda t: 1.0) is None                                      # little in reserve, but stable
+    assert 0 < noticed(lambda t: 8 - 0.4 * t) < 30                             # 0.6 times real time
+    assert 0 < noticed(lambda t: 8 - 0.03 * t) < 270                           # just a little too slow
+
+
+def test_a_slow_computer_gets_a_smaller_picture(tools, tmp_path, clips, monkeypatch):  # noqa: F811
+    slow = [True]
+    monkeypatch.setattr(quality.Pace, "too_slow", lambda self, now, ahead: ahead > 3 and slow and slow.pop())
+
+    async def body(station, channel):
+        player = Player(channel)
+        await until(lambda: channel.starts == 2 and channel.state == "running")
+        before = len(player.received)
+        await until(lambda: len(player.received) > before + 1_000_000)
+        config, _, lowered = channel.quality()
+        assert lowered and (config.video.width, config.video.height) == (854, 480)
+        assert channel.db.get_state(channel.id, "quality") == 1
+        assert "lowering the picture to 854x480" in station.journal.latest()[0]["text"]
+        # HLS players are told, in every playlist
+        for playlist in (channel.hls.playlist("video", "ts", "t"), channel.hls.playlist("audio-ron", "aac", "t")):
+            assert playlist.count("#EXT-X-DISCONTINUITY\n") == 1
+        await player.leave()
+        file = tmp_path / "out.ts"
+        file.write_bytes(player.received)
+        assert_regular(file)
+        # after a while the full quality is tried again, at the beginning of an episode
+        channel._retry_at = 0
+        channel.schedule.cut(channel.schedule.at(channel.clock()), channel.clock(), channel.clock())
+        channel._raise_quality()
+        assert not channel.quality()[2]
+    scenario(tools, tmp_path, clips, body, channel={"idle_timeout": 5},
+             video={"width": 1280, "height": 720, "bitrate_kbps": 3000})
+
+
+def assert_regular(file):
+    """Nothing is repeated, and at most a few frames miss where FFmpeg was started again:
+    those that are sent after a frame that follows them."""
+    times = sorted(float(p["pts_time"]) for p in packets(file, "v"))
+    steps = [round((b - a) * 25) for a, b in zip(times, times[1:])]
+    assert len(times) > 50 and min(steps) == 1 and sum(steps) - len(steps) <= 3
+
+
+# --- banner ---
+
+def _item(duration=1200.0, number=2, title="Second"):
+    episode = Episode(number, "A/x.mkv", "Țara & Râsul", 1, number, title, [], duration, {}, "ok")
+    return Item(number, 0.0, duration, episode)
+
+
+def test_banner_times_and_place(tmp_path):
+    config = make_config(tmp_path, logo={"enabled": True, "corner": "top-left"})
+    assert window(config, _item(1200)) == (1080, 1095)
+    assert window(config, _item(125)) is None                       # too short an episode
+    banner, following = Banner(config), _item().episode
+    overlay = banner.overlay(_item(1200), following, 0, config)
+    assert overlay.visible == (1080, 1095)
+    with Image.open(overlay.file) as picture:
+        assert overlay.x + picture.width + overlay.y == 640          # on the right: the logo is on the left
+    assert banner.overlay(_item(1200), following, 1085, config).visible == (0, 10)
+    assert banner.overlay(_item(1200), following, 1095, config) is None
+    long = _item(title="Very " * 100).episode
+    with Image.open(banner.overlay(_item(1200), long, 0, config).file) as picture:
+        assert picture.width < 640 * 0.55
+    config.banner.enabled = False
+    assert banner.overlay(_item(1200), following, 0, config) is None
+
+
+def test_banner_is_in_the_picture_only_at_its_time(tools, tmp_path):
+    from comedylocal.stream import command
+    from pipeline import FAST, episode_of
+    from test_splice import frame_at
+    import subprocess
+    config = make_config(tmp_path, banner={"seconds": 3, "before_end": 5})
+    clip = make_clip(tmp_path / "media/Show/a.mp4", 10, color="white", size="640x360", audio=())
+    episode = asyncio.run(episode_of(tools, config, clip))
+    overlay = Banner(config).overlay(Item(1, 0, 10, episode), _item().episode, 2, config)
+    encoder = Encoder("cpu", "libx264", options=["-preset", "ultrafast"])
+    args = command.build(config, tools, encoder, clip, episode.media, 2, 8, FAST, None, None, overlay)
+    (tmp_path / "out.ts").write_bytes(subprocess.run(args, check=True, capture_output=True).stdout)
+    dark = {}
+    for second in (2.5, 4, 5.5, 6.5):
+        picture = frame_at(tmp_path / "out.ts", second, tmp_path / f"{second}.png")
+        dark[second] = min(picture.getpixel((overlay.x + 6, overlay.y + 6))) < 120
+    assert dark == {2.5: False, 4: True, 5.5: True, 6.5: False}
+
+
+def test_a_change_on_air_is_seen_without_a_break(tools, tmp_path, clips):  # noqa: F811
+    async def body(station, channel):
+        player = Player(channel)
+        await until(lambda: channel.state == "running")
+        on_air = channel.on_air
+        station.change_settings({"banner": {"text": "Urmează"}})
+        await until(lambda: channel.starts == 2 and channel.state == "running")
+        assert channel.on_air.id == on_air.id                        # the same episode goes on
+        station.change_settings({"schedule": {"block_size": 3}})     # not visible in the picture: no restart
+        before = len(player.received)
+        await until(lambda: len(player.received) > before + 300_000)
+        assert channel.starts == 2
+        await player.leave()
+        (tmp_path / "out.ts").write_bytes(player.received)
+        assert_regular(tmp_path / "out.ts")
+    scenario(tools, tmp_path, clips, body)
+
+
+def test_an_excluded_show_leaves_after_its_current_episode(tools, tmp_path, clips):  # noqa: F811
+    async def body(station, channel):
+        now = channel.clock()
+        current = channel.schedule.at(now)
+        station.change_settings({"library": {"exclude": [current.episode.series]}})
+        assert channel.schedule.at(now).id == current.id
+        later = channel.schedule.upcoming(current.start, 50)
+        assert len(later) == 50 and {i.episode.series for i in later} == {"AB".replace(current.episode.series, "")}
+        assert [s["on_air"] for s in channel.schedule.shows()].count(False) == 1
+    scenario(tools, tmp_path, clips, body)
+
+
+# --- new files ---
+
+def test_a_new_show_is_noticed_and_can_be_aired_today(tools, tmp_path):
+    make_clip(tmp_path / "media/A/S01E01.mkv", 20)
+
+    async def body(station, channel):
+        assert {s["name"] for s in channel.schedule.shows()} == {"A"}
+        make_clip(tmp_path / "media/B/S01E01.mkv", 20)
+        await until(lambda: len(channel.schedule.shows()) == 2, 10)
+        now = channel.clock()
+        assert "B" not in {i.episode.series for i in channel.schedule.between(now, now + 3600)}
+        channel.replan()
+        assert "B" in {i.episode.series for i in channel.schedule.between(now, now + 3600)}
+        assert "new episodes" in station.journal.latest()[0]["text"]
+    scenario(tools, tmp_path, tmp_path / "media", body,
+             library={"watch_seconds": 1, "rescan_minutes": 0}, schedule={"hours_ahead": 2})
+
+
+def test_a_file_still_being_copied_is_left_alone(tools, tmp_path, monkeypatch):
+    make_clip(tmp_path / "media/A/S01E01.mkv", 5)
+    scans = []
+    original = Library.scan
+
+    async def counted(self):
+        scans.append(1)
+        return await original(self)
+    monkeypatch.setattr(Library, "scan", counted)
+
+    async def body(station, channel):
+        await asyncio.sleep(0.5)
+        before = len(scans)
+        growing = tmp_path / "media/A/S01E02.mkv"
+        for _ in range(12):
+            with open(growing, "ab") as file:
+                file.write(b"x" * 1000)
+            await asyncio.sleep(0.3)
+        assert len(scans) == before
+        make_clip(growing, 5)
+        await until(lambda: len(scans) == before + 1, 6)
+        await until(lambda: station.library.last_result.total == 2)
+        await asyncio.sleep(2.5)
+        assert len(scans) == before + 1                               # nothing new: no more scans
+    scenario(tools, tmp_path, tmp_path / "media", body, library={"watch_seconds": 1})
+
+
+def test_a_show_that_was_away_comes_back_where_it_was(tools, tmp_path):
+    media = tmp_path / "media"
+    for name in ("A/1", "A/2", "B/1", "B/2"):
+        make_clip(media / f"{name}.mkv", 3)
+
+    async def body(station, channel):
+        await until(lambda: channel.schedule.at(channel.clock()))
+        assert channel.schedule.at(channel.clock()).episode.series == "A"
+        (media / "B").rename(tmp_path / "away")
+        assert (await station.library.scan()).missing == 2
+        channel.refresh()
+        assert {i.episode.series for i in channel.schedule.upcoming(0, 30)} == {"A"}
+        (tmp_path / "away").rename(media / "B")
+        await station.rescan()
+        assert station.library.last_result.returned == 2
+        assert {i.episode.series for i in channel.schedule.upcoming(0, 8)} == {"A", "B"}
+    scenario(tools, tmp_path, media, body, library={"watch_seconds": 0})
+
+
+def test_a_vanished_show_is_noticed_as_a_whole(tools, tmp_path):
+    media = tmp_path / "media"
+    for name in ("A/1", "B/1", "B/2"):
+        make_clip(media / f"{name}.mkv", 3)
+
+    async def go():
+        db = Database(":memory:")
+        library = Library(make_config(tmp_path), db, tools)
+        await library.scan()
+        (media / "B").rename(tmp_path / "away")
+        episode = Episode(3, "B/2.mkv", "B", None, 2, "", [], 3, {}, "ok")
+        await library.mark_missing(episode)
+        return {row["path"]: row["status"] for row in db.query("SELECT path, status FROM episodes")}
+    assert asyncio.run(go()) == {"A/1.mkv": "ok", "B/1.mkv": "missing", "B/2.mkv": "missing"}
+
+
+# --- the web page's side ---
+
+def test_settings_guide_and_health_over_http(tools, tmp_path, shows):  # noqa: F811
+    async def go():
+        async with serving(tools, tmp_path, shows) as (http, station, channel):
+            own = {"Origin": str(http.base_url).rstrip("/")}
+            answer = (await http.get("/api/settings")).json()
+            assert [(s["name"], s["episodes"], s["on_air"]) for s in answer["shows"]] == [("Țara & Râsul", 3, True)]
+            answer["settings"]["schedule"]["block_size"] = 1
+            changed = await http.post("/api/settings", json=answer["settings"], headers=own)
+            assert changed.status_code == 200 and changed.json()["settings"]["schedule"]["block_size"] == 1
+            for body, code in (
+                (b"{", 400), (b"[" * 100_000, 400), (b"[]", 422), (b'{"server":{"port":1}}', 422),
+                (b"x" * 1_000_001, 413), (b'{"library":{"exclude":5}}', 422),
+                ('{"library":{"exclude":["ȚARA & râsul"]}}'.encode(), 422),   # nothing would be left to air
+            ):
+                response = await http.post("/api/settings", content=body, headers=own)
+                assert response.status_code == code and isinstance(response.json()["detail"], str)
+            foreign = {"Origin": "http://evil.example"}
+            assert (await http.post("/api/settings", json={}, headers=foreign)).status_code == 403
+            assert (await http.post("/api/replan", headers=foreign)).status_code == 403
+            for name, code in (("attacker.example:8383", 403), ("evilfritz.box", 403), ("a@b", 403),
+                               ("192.168.1.20:8383", 202), ("[fd00::1]:8383", 202), ("raspberrypi", 202),
+                               ("comedy.local:8383", 202)):          # a hostile site may use a name for our address
+                there = {"Host": name, "Origin": f"http://{name}"}
+                assert (await http.post("/api/replan", headers=there)).status_code == code, name
+            assert (await http.get("/api/replan")).status_code == 405
+            assert (await http.post("/api/replan", headers=own)).status_code == 202
+
+            programme = (await http.get("/api/guide")).json()["programme"]
+            assert programme[-1]["end"] - programme[0]["start"] > 40 * 3600
+            assert all(a["end"] == pytest.approx(b["start"], abs=0.01) for a, b in zip(programme, programme[1:]))
+            station.db.execute("UPDATE episodes SET status='broken', error='/secret/path' WHERE episode=3")
+            health = (await http.get("/api/health")).json()
+            assert health["broken"] == [
+                {"show": "Țara & Râsul", "season": 1, "episode": 3, "title": "Ăla & 'ăsta'"}]
+            assert channel.starts == 0                                 # none of this starts FFmpeg
+    asyncio.run(go())
+
+
+def test_repeated_events_are_counted():
+    journal = Journal(size=2)
+    for text in ("a", "b", "b", "b", "c"):
+        journal.add(text)
+    assert [(e["text"], e["count"]) for e in journal.latest()] == [("c", 1), ("b", 3)]
+
+
+def test_every_part_the_script_uses_is_on_the_page():
+    from importlib.resources import files
+    static = files("comedylocal") / "static"
+    script, page = (static / "app.js").read_text(), (static / "index.html").read_text()
+    used = set(re.findall(r'\$\("([\w-]+)"\)', script)) | set(re.findall(r'\b(?:text|say)\("([\w-]+)"', script))
+    ids = re.findall(r'\bid="([\w-]+)"', page)
+    assert used <= set(ids) and len(ids) == len(set(ids))

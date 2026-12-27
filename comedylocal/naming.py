@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -56,6 +57,12 @@ def natural_key(text: str) -> list[list]:
     """'Part 10' sorts after 'Part 2'. Every item is [0, number] or [1, text]."""
     parts = re.split(r"(\d+)", text.casefold())
     return [[0, int(p)] if p.isdigit() and p.isascii() else [1, p] for p in parts if p]
+
+
+def show_key(name: str) -> str:
+    """For comparing the names of shows: a folder may end in a space, and macOS and
+    Windows write letters with diacritics in different ways."""
+    return unicodedata.normalize("NFC", name).strip().casefold()
 
 
 def is_extra_folder(name: str) -> bool:

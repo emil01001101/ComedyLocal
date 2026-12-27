@@ -18,6 +18,7 @@ import logging
 import shutil
 import struct
 import time
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -30,7 +31,7 @@ from . import render, text
 
 log = logging.getLogger(__name__)
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 CACHE_LIMIT = 2 * 1024 ** 3
 EXTRACT_TIMEOUT = 900
 
@@ -56,7 +57,7 @@ class Track:
         assert self.data_file is not None
         with self.data_file.open("rb") as handle:
             handle.seek(event.offset)
-            return handle.read(event.size)
+            return zlib.decompress(handle.read(event.size))
 
     def lost(self) -> bool:
         """Somebody emptied the cache folder; it has to be prepared again."""
@@ -300,11 +301,13 @@ _DVB_OUTPUT = ["-c:s", "dvbsub", "-muxdelay", "0", "-muxpreload", "0", "-f", "mp
 
 
 def _index_dvb(stream_file: Path, target: Path) -> list[list]:
-    """Unpack FFmpeg's transport stream into plain DVB payloads plus their times."""
+    """Unpack FFmpeg's transport stream into DVB payloads plus their times. They are compressed
+    to about a fifth, which spares the memory card of a Raspberry Pi."""
     events, offset = [], 0
     data = stream_file.read_bytes() if stream_file.is_file() else b""
     with target.open("wb") as handle:
         for pts, payload in ts.read_pes(data):
+            payload = zlib.compress(payload)
             handle.write(payload)
             events.append([pts / ts.CLOCK, offset, len(payload)])
             offset += len(payload)

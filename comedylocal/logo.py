@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .config import Config, LogoConfig
+from .config import Config, LogoConfig, VideoConfig
 from .stream.command import Overlay
 
 log = logging.getLogger(__name__)
@@ -32,15 +32,16 @@ class Logo:
             return DEFAULT               # config.toml is kept outside the project folder
         return path
 
-    def overlay(self) -> Overlay | None:
+    def overlay(self, video: VideoConfig | None = None) -> Overlay | None:
         """None when the logo is off or unusable: the channel goes on without it.
-        The file is looked at again on every episode, so it can be replaced any time."""
+        The file is looked at again on every episode, so it can be replaced any time.
+        ``video``: the frame it is for, when that is not the configured one."""
         options = self.config.logo
         if not options.enabled or options.opacity == 0:
             return None
         path = self._path()
         try:
-            overlay = self._prepare(path)
+            overlay = self._prepare(path, video or self.config.video)
         except Exception as exc:  # Pillow raises many different errors on bad files
             reason = "file not found" if isinstance(exc, FileNotFoundError) else str(exc)
             if self._warned != reason:
@@ -50,8 +51,9 @@ class Logo:
         self._warned = None
         return overlay
 
-    def _prepare(self, path: Path) -> Overlay:
-        options, video = self.config.logo, self.config.video
+    def _prepare(self, path: Path, video: VideoConfig) -> Overlay:
+        options = self.config.logo
+        margin = round(options.margin * video.height / self.config.video.height)
         info = path.stat()
         material = [str(path), info.st_size, info.st_mtime_ns, options.size_percent, options.opacity,
                     video.width, video.height]
@@ -74,6 +76,6 @@ class Logo:
         with Image.open(target) as picture:
             width, height = picture.size
         vertical, horizontal = options.corner.split("-")
-        x = options.margin if horizontal == "left" else video.width - width - options.margin
-        y = options.margin if vertical == "top" else video.height - height - options.margin
+        x = margin if horizontal == "left" else video.width - width - margin
+        y = margin if vertical == "top" else video.height - height - margin
         return Overlay(target, max(0, min(x, video.width - width)), max(0, min(y, video.height - height)))

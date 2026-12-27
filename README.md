@@ -13,6 +13,10 @@ It runs entirely on your computer. After installation it needs no internet and n
   chooses their own in the player, without affecting anybody else.
 - Hardware encoding (NVENC, Quick Sync, VAAPI, AMF, Raspberry Pi 4) when it really works, otherwise x264.
 - Sent in Full HD (1920x1080, 25 pictures per second), never more. Larger files, such as 4K, are reduced.
+- Shows, their order, the logo and the "Up next" announcement can be changed from the web page while
+  the channel is on air.
+- It looks after itself: new files are noticed within minutes, and a computer that is too slow gets
+  a smaller picture instead of a stuttering one.
 - One Python program, for Linux and Windows.
 
 > [!WARNING]
@@ -49,7 +53,8 @@ Meant to work for a home with up to five viewers, but **not tested on a real one
 - The board's own H.264 encoder is found automatically. The log must say `Video encoder:
   h264_v4l2m2m`; if it says `libx264`, add your user to the `video` group and restart.
 - Prefer H.264 files up to Full HD. 4K and 10-bit HEVC files are probably too much for it.
-- If it stutters, set 1280x720 under `[video]`; `normalize = false` under `[audio]` helps a little.
+- If it cannot keep up with Full HD, the picture is made smaller by itself. To choose the size
+  yourself, set 1280x720 under `[video]`.
 - A Raspberry Pi 5 has no H.264 encoder and uses its faster processor instead.
 
 ## Folder layout
@@ -154,7 +159,8 @@ Once started, the server needs nobody, on any system:
 
 | What happens | What the server does |
 | --- | --- |
-| New, changed or deleted files | It rescans every 30 minutes and updates the schedule and the guide. |
+| New, changed or deleted files | It looks at the folder every minute and updates the schedule and the guide, once a file is no longer growing. |
+| The computer is too slow for the picture | The picture is made simpler or smaller, step by step, and full quality is tried again later. |
 | The disk or network share is missing, at startup or later | It waits, checks every 15 seconds and goes on when it is back. |
 | A damaged file | It is skipped, and tried again at the next scan. |
 | FFmpeg crashes or hangs | It is restarted at the same second; after three failures the next episode follows. |
@@ -163,7 +169,8 @@ Once started, the server needs nobody, on any system:
 | A power cut damages the database | It is set aside as `comedylocal.db.damaged` and a new one is made. The schedule begins again. |
 | The server itself ends | With `--autostart`, the system starts it again. |
 
-What happened is in `data/comedylocal.log`, which never grows beyond 3 MB.
+What happened lately is on the web page, under *Station*, together with the episodes that cannot be
+played. The details are in `data/comedylocal.log`, which never grows beyond 3 MB.
 
 ## Add the channel to a player
 
@@ -173,14 +180,14 @@ The link is `http://SERVER-ADDRESS:8383/playlist.m3u`, for example
 
 | Address | What it is |
 | --- | --- |
-| `/` | Web page: now, next, today, viewers, player, *Next episode*, *Rescan library* |
+| `/` | Web page: now, next, player, control, settings, state of the station, guide for two days |
 | `/playlist.m3u` | Channel list (MPEG-TS) |
 | `/playlist.m3u?format=hls` | The same list with HLS, for players that prefer it |
 | `/epg.xml` | Programme guide (XMLTV) |
 | `/logo.png` | Channel logo |
 | `/live/comedylocal.ts` | The channel as MPEG-TS |
 | `/live/comedylocal.m3u8` | The channel as HLS |
-| `/api/status` | Status as JSON |
+| `/api/status`, `/api/guide`, `/api/health`, `/api/settings` | The same as the web page shows, as JSON |
 
 **VLC**: *Media → Open Network Stream…*, paste the link, *Play*. VLC does not show a guide.
 
@@ -222,9 +229,18 @@ missing or damaged, the channel carries on without a logo and the log says so.
 
 ## Settings
 
-Everything is in `config.toml`, with an explanation next to each setting; the original is
+**On the web page**, under *Channel settings*: which shows are on the channel, their order, how many
+episodes in a row, the logo, and the announcement of the next episode. Changes apply at once, for
+everybody, without a restart. The show on air always finishes its episode.
+
+New shows join the guide at its end, up to two days later. *Rebuild the guide* plans everything after
+the current block again, so that they come sooner.
+
+**Everything else** is in `config.toml`, with an explanation next to each setting; the original is
 [comedylocal/config.example.toml](comedylocal/config.example.toml). Restart after a change. Mistakes
-are reported at startup, with the name of the setting. To check without starting:
+are reported at startup, with the name of the setting. The web page never writes to this file: its
+choices are kept in `data/`, and for each setting the last change wins, wherever it was made. To
+check the file without starting:
 
 ```bash
 ./start.sh --check
@@ -236,11 +252,14 @@ The ones you are most likely to want:
 | --- | --- | --- |
 | `[library] media_dir` | – | Folder with the shows |
 | `[library] exclude` | `[]` | Shows never to air |
+| `[library] watch_seconds` | `60` | How often to look for new files; `0` turns it off |
 | `[channel] mode` | `"live"` | `"pause"` freezes the channel while nobody is watching |
 | `[channel] idle_timeout` | `30` | Seconds before FFmpeg stops after the last viewer |
 | `[schedule] block_size` | `4` | Consecutive episodes per show |
 | `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
+| `[video] adapt` | `true` | Lower the quality if the computer cannot keep up |
+| `[banner] enabled`, `text` | `true`, `"Up next"` | The announcement, shown for 15 seconds, 2 minutes before the end |
 | `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `v4l2m2m` (Raspberry Pi 4), `cpu` |
 | `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |
 
@@ -269,13 +288,14 @@ The Windows network must be marked as *Private*. Do not create any rule in the r
 | *FFmpeg was not found* | Install it, open a new window, or set the paths under `[ffmpeg]`. |
 | The player cannot connect | Try `http://SERVER-ADDRESS:8383/` in a browser on that device. If it does not open, it is the firewall, or the device is on a guest Wi-Fi. Do not use `localhost` on another device. |
 | Port already in use | Change `port` under `[server]`, and the link in the player. |
-| The channel stutters | The computer cannot encode fast enough. Look for `Video encoder:` in the log. Try hardware encoding, `x264_preset = "ultrafast"`, or 1280x720. On Wi-Fi, lower `bitrate_kbps`. |
+| The channel stutters | See *Station* on the web page. If the picture was lowered, the computer is too slow: try hardware encoding (`Video encoder:` in the log). If not, it is probably the network: on Wi-Fi, lower `bitrate_kbps`. |
 | Hardware encoding is not chosen | The log says why each encoder was rejected. On Linux check the driver and the `render` group (`video` on a Raspberry Pi). |
-| A show is missing | See the log for *skipping*; damaged files are left out. Press *Rescan library*. New files enter the part of the schedule that has not been generated yet, so up to 48 hours later. |
+| A show is missing | Look at *Station* on the web page for episodes that cannot be played, and at *Channel settings* for shows that are switched off. New files enter the guide at its end; press *Rebuild the guide* to see them sooner. |
 | No subtitles | Check that the track is on in the player. The name of an external file must begin with the name of the video. Otherwise see `burn` above. |
 | Wrong letters in subtitles | Save the file as UTF-8. |
 | Guide times are wrong | Check the clock and time zone of the server and of the player's device. |
 | *Next episode* seems late | Players hold a few seconds of video, and about 8 more were already sent. |
+| The buttons on the web page are refused | Open the page by the server's IP address or its name in your network. Names from the internet are refused, because a hostile web site could use one. |
 | Something else | Start with `--verbose`, which also logs FFmpeg's messages. |
 
 ## How it works
@@ -313,6 +333,11 @@ behind is disconnected; the others never notice.
 **Failures.** If FFmpeg stops unexpectedly it is restarted at the right position. After three
 failures on the same episode, the channel moves on to the next one.
 
+**A computer that is too slow.** Normally about 8 seconds are ready in advance. If this reserve is
+used up and keeps shrinking, FFmpeg is started again at the same place with lighter settings: first
+a faster x264 preset, then two thirds and finally half of the size. Full quality is tried again at
+the beginning of an episode, after half an hour, and less and less often if it fails.
+
 ## Choices made
 
 Where the wishes left room, the simple solution was chosen:
@@ -326,7 +351,9 @@ Where the wishes left room, the simple solution was chosen:
 - Files that do not say how their colours are stored are taken for what players assume: BT.709 in HD,
   BT.601 in SD.
 - HDR films are not tone-mapped, so they look a little washed out.
-- `data/` contains only the schedule and caches. Delete it to start from scratch.
+- If a show vanishes and comes back, for example because its disk was away, the guide is planned again
+  and the show goes on where it was.
+- `data/` contains only the schedule, the choices made on the web page and caches. Delete it to start from scratch.
 - Hardware encoders are tested by encoding *and* decoding a sample, because a driver may report
   success and still write pictures that cannot be played.
 

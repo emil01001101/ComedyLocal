@@ -102,6 +102,40 @@ def test_vanished_file_is_replaced_and_times_move(tmp_path):
     assert items[2].start == pytest.approx(T0 + 2400)
 
 
+def test_a_show_that_was_away_for_a_moment_loses_nothing(tmp_path):
+    schedule, db = make(tmp_path, {"A": 100, "B": 100})
+    schedule.prepare(T0)
+    db.execute("UPDATE episodes SET status='missing' WHERE series='B'")
+    schedule.refresh(T0 + 60)
+    assert codes(schedule.between(T0, T0 + 2 * HOUR)) == "A1 A2 A3 A4 A5 A6"
+    assert schedule.at(T0 + 40 * HOUR) is not None
+    db.execute("UPDATE episodes SET status='ok'")
+    schedule.replan(T0 + 120)
+    assert codes(schedule.between(T0, T0 + 4 * HOUR)) == "A1 A2 A3 A4 B1 B2 B3 B4 A5 A6 A7 A8"
+
+
+def test_the_guide_before_a_vanished_file_stays(tmp_path):
+    schedule, db = make(tmp_path, {"A": 9, "B": 9}, order="random")
+    schedule.prepare(T0)
+    before = schedule.between(T0, T0 + 48 * HOUR)
+    gone = before[10]
+    first = next(i for i, item in enumerate(before) if item.episode.id == gone.episode.id)
+    db.execute("UPDATE episodes SET status='missing' WHERE id=?", gone.episode.id)
+    schedule.refresh(T0 + 60)
+    after = schedule.between(T0, T0 + 48 * HOUR)
+    assert codes(after[:first]) == codes(before[:first])
+    assert gone.episode.id not in {item.episode.id for item in after}
+    assert after[-1].end >= T0 + 48 * HOUR
+
+
+def test_names_of_shows_are_compared_loosely(tmp_path):
+    db = Database(":memory:")
+    for series in ("Spaced ", "T\u0326ara", "\u0103", "C"):
+        add(db, series, 2)
+    config = make_config(tmp_path, library={"exclude": ["spaced", "t\u0326ARA", "a\u0306"]})
+    assert [s["name"] for s in Schedule(config, db, "c").shows() if s["on_air"]] == ["C"]
+
+
 def test_skip(tmp_path):
     schedule, _ = make(tmp_path, {"A": 4, "B": 4})
     schedule.prepare(T0)

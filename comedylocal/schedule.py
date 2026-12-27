@@ -53,6 +53,12 @@ class Episode:
         )
 
 
+def number_text(episode: Episode) -> str:
+    """S01E02, or as much of it as is known."""
+    season = f"S{episode.season:02}" if episode.season is not None else ""
+    return season + f"E{episode.number:02}" if episode.number is not None else season
+
+
 @dataclass
 class Item:
     id: int
@@ -81,8 +87,8 @@ class Rotation:
     def new_round(self, previous: str | None) -> list[str]:
         shows = sorted(self.catalogue, key=naming.natural_key)
         if self.order == "manual":
-            wanted = {name.casefold(): i for i, name in enumerate(self.manual_order)}
-            shows.sort(key=lambda name: wanted.get(name.casefold(), len(wanted)))
+            wanted = {naming.show_key(name): i for i, name in enumerate(self.manual_order)}
+            shows.sort(key=lambda name: wanted.get(naming.show_key(name), len(wanted)))
         elif self.order == "random":
             self.rng.shuffle(shows)
             if len(shows) > 1 and shows[0] == previous:
@@ -141,13 +147,13 @@ class Schedule:
     # --- generation ---
 
     def _episodes(self) -> dict[str, list[Episode]]:
-        excluded = {name.casefold() for name in self.config.library.exclude}
+        excluded = {naming.show_key(name) for name in self.config.library.exclude}
         catalogue: dict[str, list[Episode]] = {}
         for row in self.db.query(
             "SELECT id AS episode_id, path, series, season, episode, title, sort_key, media, status,"
             " duration AS file_duration FROM episodes WHERE status='ok'"
         ):
-            if row["series"].casefold() in excluded:
+            if naming.show_key(row["series"]) in excluded:
                 continue
             if row["season"] == 0 and not self.config.library.include_specials:
                 continue
@@ -155,6 +161,20 @@ class Schedule:
         for episodes in catalogue.values():
             episodes.sort(key=lambda e: e.sort_key)
         return catalogue
+
+    def shows(self) -> list[dict]:
+        """Every show that could be aired, also the excluded ones."""
+        specials = "" if self.config.library.include_specials else " AND (season IS NULL OR season<>0)"
+        rows = self.db.query(
+            "SELECT series, COUNT(*) AS episodes, SUM(duration) AS seconds FROM episodes"
+            f" WHERE status='ok'{specials} GROUP BY series"
+        )
+        excluded = {naming.show_key(name) for name in self.config.library.exclude}
+        return [
+            {"name": row["series"], "episodes": row["episodes"], "seconds": round(row["seconds"]),
+             "on_air": naming.show_key(row["series"]) not in excluded}
+            for row in sorted(rows, key=lambda row: naming.natural_key(row["series"]))
+        ]
 
     def _rotation(self) -> Rotation:
         options = self.config.schedule
@@ -173,7 +193,7 @@ class Schedule:
         ])
 
     def prepare(self, now: float) -> None:
-        """Call at startup: honours changed settings, then fills the programme."""
+        """At startup and after a change: honours the settings, then fills the programme."""
         signature = self._settings_signature()
         stored = self.db.get_state(self.channel, "settings")
         if stored is not None and stored != signature:
@@ -182,7 +202,15 @@ class Schedule:
         self.db.set_state(self.channel, "settings", signature)
         self.refresh(now)
 
+    def replan(self, now: float) -> None:
+        """Plan again everything after the block on air: to air a new show sooner, or
+        because files that had vanished are back."""
+        self.regenerate(now)
+        self.refresh(now)
+
     def regenerate(self, now: float) -> None:
+        if self.at(now) is None and self.upcoming(now, 1):
+            self.refresh(now)                            # the clock was wrong: close the gap first
         with self.db.transaction():
             current = self.at(now)
             if current is None:
@@ -192,7 +220,9 @@ class Schedule:
             # Complete the block on air (with its new size), then go on with the
             # shows that follow it in the new order.
             show = current.episode.series
-            queue = self._rotation().new_round(show)
+            rotation = self._rotation()
+            rotation.catalogue.setdefault(show, [current.episode])      # it may just have been excluded
+            queue = rotation.new_round(show)
             if self.config.schedule.order != "random" and show in queue:
                 queue = queue[queue.index(show) + 1:]
             state["queue"] = queue
@@ -283,22 +313,29 @@ class Schedule:
             cursor += item.duration
 
     def refresh(self, now: float) -> None:
-        """After a library scan: drop vanished files, follow changed durations, top up."""
+        """After a library scan: follow changed durations, plan again without vanished files, top up."""
         with self.db.transaction():
             current = self.at(now)
-            dropped = 0
             for item in self.upcoming(current.start if current else now - 0.002, 1_000_000):
                 if item.episode.status != "ok":
-                    self.db.execute("DELETE FROM schedule WHERE id=?", item.id)
-                    dropped += 1
-                    continue
+                    # Everything from here on is planned again, not just taken out: otherwise the
+                    # show's place would stay where the vanished episodes had already brought it.
+                    self._forget_from(item)
+                    log.warning("Scheduled episodes are gone; the programme was planned again without them")
+                    break
                 duration = self._airtime(item.episode.duration)
                 if abs(duration - item.duration) > 0.001:
                     self.db.execute("UPDATE schedule SET duration=? WHERE id=?", duration, item.id)
-            if dropped:
-                log.warning("%d scheduled episodes are gone; the programme was recalculated", dropped)
             self._retime(now)
         self.extend(now)
+
+    def _forget_from(self, item: Item) -> None:
+        before = self.db.one(
+            "SELECT state_after FROM schedule WHERE channel=? AND start<? ORDER BY start DESC, id DESC LIMIT 1",
+            self.channel, item.start,
+        )
+        self.db.execute("DELETE FROM schedule WHERE channel=? AND start>=?", self.channel, item.start)
+        self.db.set_state(self.channel, "rotation", json.loads(before["state_after"]) if before else {})
 
     def cut(self, item: Item, moment: float, now: float) -> None:
         """End ``item`` at ``moment`` (skip, failure, vanished file); the rest moves up."""

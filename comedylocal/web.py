@@ -6,8 +6,11 @@ File names never come from a URL and never appear in an answer.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import json
 import logging
 import re
+import socket
 from contextlib import aclosing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -16,8 +19,9 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
-from . import __version__, guide, languages
-from .schedule import Item
+from . import __version__, guide, languages, naming
+from .config import ConfigError
+from .schedule import Item, number_text
 from .station import Station
 from .stream.channel import Channel, Viewer
 
@@ -38,7 +42,9 @@ PAGE_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 _HOST = re.compile(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?")
+_HOME_NAMES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".fritz.box")
 START_TIMEOUT = 25
+MAX_BODY = 1_000_000
 
 
 class LiveResponse(Response):
@@ -90,8 +96,22 @@ def base_url(request: Request) -> str:
     return f"{request.url.scheme}://{host}"
 
 
+def _at_home(host: str) -> bool:
+    """False for names from the internet: a hostile site can point its own at this computer."""
+    if not _HOST.fullmatch(host):
+        return False
+    name = re.sub(r":\d+$", "", host).strip("[]").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return "." not in name or name.endswith(_HOME_NAMES) or name == socket.gethostname().lower()
+
+
 def only_from_our_page(request: Request) -> None:
     """Other web sites opened in a browser on this network must not control us."""
+    if not _at_home(request.headers.get("host", "")):
+        raise HTTPException(403, "Open this page by the IP address or the name of the computer in your network")
     origin = request.headers.get("origin")
     if origin is not None and urlsplit(origin).netloc != request.headers.get("host"):
         raise HTTPException(403, "Requests from other sites are not accepted")
@@ -111,7 +131,7 @@ def describe(channel: Channel, item: Item | None) -> dict | None:
 
     return {
         "show": episode.series, "season": episode.season, "episode": episode.number,
-        "number": guide.number_text(episode), "title": episode.title,
+        "number": number_text(episode), "title": episode.title,
         "start": round(item.start + delay, 3), "end": round(item.end + delay, 3),
         "audio": names(episode.media.get("audio", []), audio.untagged_language),
         "subtitles": names(
@@ -226,6 +246,7 @@ def create_app(station: Station) -> FastAPI:
         midnight = (datetime.now() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         until = max(midnight.timestamp() - selected.delay(), present + 4 * 3600)
         result, base = station.library.last_result, base_url(request)
+        quality, _, lowered = selected.quality()
         return JSONResponse({
             "channel": {
                 "id": selected.id, "name": selected.name, "mode": selected.config.channel.mode,
@@ -247,13 +268,70 @@ def create_app(station: Station) -> FastAPI:
             "ffmpeg": {
                 "state": selected.state, "running": selected.process is not None,
                 "starts": selected.starts, "encoder": selected.encoder.codec, "version": station.tools.version,
+                "width": quality.video.width, "height": quality.video.height, "lowered": lowered,
+                # Seconds of programme ready in advance; it shrinks if the computer is too slow.
+                "ahead": round(selected.head - selected.clock(), 1) if selected.process and selected.head else None,
             },
+            "started": station.started_at,
             "library": {
                 "scanning": station.library.scanning,
                 "episodes": result.total if result else None, "shows": result.series if result else None,
                 "broken": result.broken if result else None,
             },
         }, headers=NO_CACHE)
+
+    @app.api_route("/api/guide", methods=READ)
+    def whole_guide(channel: str | None = None) -> Response:
+        selected = chosen(channel)
+        items = selected.schedule.between(selected.present(), float("inf"))
+        return JSONResponse({"programme": [describe(selected, i) for i in items]}, headers=NO_CACHE)
+
+    @app.api_route("/api/health", methods=READ)
+    def health() -> Response:
+        return JSONResponse({
+            "events": station.journal.latest(),
+            "broken": [
+                {"show": row["series"], "season": row["season"], "episode": row["episode"], "title": row["title"]}
+                for row in station.library.problems()
+            ],
+        }, headers=NO_CACHE)
+
+    @app.api_route("/api/settings", methods=READ)
+    def settings(channel: str | None = None) -> Response:
+        return JSONResponse(
+            {"shows": chosen(channel).schedule.shows(), "settings": station.settings.current()}, headers=NO_CACHE)
+
+    @app.post("/api/settings")
+    async def change_settings(request: Request) -> Response:
+        only_from_our_page(request)
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BODY:
+                raise HTTPException(413, "Too much data")
+        try:
+            changes = json.loads(body)
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "Expected JSON") from None
+        selected = chosen(None)
+        try:
+            excluded = {naming.show_key(name) for name in changes["library"]["exclude"]}
+        except (KeyError, TypeError):
+            excluded = set()                             # not given, or refused below
+        shows = selected.schedule.shows()
+        if shows and all(naming.show_key(show["name"]) in excluded for show in shows):
+            raise HTTPException(422, "At least one show must stay on the channel")
+        try:
+            station.change_settings(changes)
+        except ConfigError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return JSONResponse({"message": "Saved", "settings": station.settings.current()})
+
+    @app.post("/api/replan", status_code=202)
+    async def replan(request: Request, channel: str | None = None) -> dict:
+        only_from_our_page(request)
+        chosen(channel).replan()
+        return {"message": "The guide was made again"}
 
     @app.post("/api/rescan", status_code=202)
     async def rescan(request: Request) -> dict:
