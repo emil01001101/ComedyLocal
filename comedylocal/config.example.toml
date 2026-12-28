@@ -55,32 +55,37 @@ file = "assets/logo.png"
 # "top-left", "top-right", "bottom-right" or "bottom-left"
 corner = "top-left"
 # Logo width, as a percentage of the picture width.
-size_percent = 8.0
+size_percent = 10.3
 # 0.0 (invisible) - 1.0 (solid)
-opacity = 0.35
-# Distance from the picture edges, in pixels.
-margin = 48
+opacity = 0.84
+# Distance from the picture edges, in pixels: from the top or the bottom...
+margin = 60
+# ...and from the left or the right.
+margin_side = 96
 
-# "Up next" with the show and the episode that follow, shown for a moment beside the logo.
+# "Up next": a small note with the show and the episode that follow, beside the logo.
 [banner]
 enabled = true
 text = "Up next"
-# How long it stays on the screen.
+# How long it stays on the screen, with its fade-in and fade-out.
 seconds = 10
-# Minutes from the beginning of an episode until it appears; in long ones again after as many
-# minutes (15 = at minute 15, 30, 45...). Episodes shorter than this go without. 0 = never.
-every_minutes = 15
-# Also this many seconds before the end of every episode; 0 = not then.
-before_end = 0
+# How long each of the two takes; 0 = it appears and disappears at once.
+fade_seconds = 2
+# It appears when this many seconds of the episode are left (900 = 15 minutes). In an episode
+# shorter than that it appears after the first minute. 0 = not then.
+before_end = 900
+# Also every so many minutes from the beginning of the episode (15 = at minute 15, 30, 45...);
+# 0 = not then.
+every_minutes = 0
 
-# A short clip of the channel itself, played between programmes, without the logo over it.
+# A short clip of the channel itself, played in full between programmes, without the logo over it.
 [ident]
 enabled = true
 # Best in the format of the channel: 1920x1080, 25 pictures per second.
 file = "assets/ident.mp4"
-# "shows"    = when one show ends and another begins
-# "episodes" = before every episode
-between = "shows"
+# "episodes" = between every two episodes
+# "shows"    = only when one show ends and another begins
+between = "episodes"
 
 # A second channel in the playlist that shows what is on now and in the next hours, as a
 # page on the screen. It works on every TV, also where the app has no programme guide.
@@ -101,8 +106,9 @@ bitrate_kbps = 5000
 # "auto", "nvenc", "qsv", "vaapi", "amf", "v4l2m2m" (Raspberry Pi 4) or "cpu".
 # "auto" really tests each hardware encoder at startup, then falls back to cpu.
 encoder = "auto"
-# libx264 speed/quality trade-off (only for the cpu encoder).
-x264_preset = "veryfast"
+# libx264 speed/quality trade-off (only for the cpu encoder), from "ultrafast" to "veryslow".
+# "auto" = "veryfast", or what suits a Raspberry Pi ("ultrafast" on 4, "superfast" on 5).
+x264_preset = "auto"
 # If the computer cannot keep up, lower the quality of the picture until it can,
 # and try the full quality again later.
 adapt = true

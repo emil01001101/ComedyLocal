@@ -317,18 +317,21 @@ def create_app(station: Station) -> FastAPI:
         return JSONResponse(
             {"shows": chosen(channel).schedule.shows(), "settings": station.settings.current()}, headers=NO_CACHE)
 
-    @app.post("/api/settings")
-    async def change_settings(request: Request) -> Response:
-        only_from_our_page(request)
+    async def sent_json(request: Request) -> object:
         body = bytearray()
         async for chunk in request.stream():
             body += chunk
             if len(body) > MAX_BODY:
                 raise HTTPException(413, "Too much data")
         try:
-            changes = json.loads(body)
+            return json.loads(body)
         except (ValueError, RecursionError):
             raise HTTPException(400, "Expected JSON") from None
+
+    @app.post("/api/settings")
+    async def change_settings(request: Request) -> Response:
+        only_from_our_page(request)
+        changes = await sent_json(request)
         selected = chosen(None)
         try:
             excluded = {naming.show_key(name) for name in changes["library"]["exclude"]}
@@ -342,6 +345,21 @@ def create_app(station: Station) -> FastAPI:
         except ConfigError as exc:
             raise HTTPException(422, str(exc)) from None
         return JSONResponse({"message": "Saved", "settings": station.settings.current()})
+
+    @app.post("/api/reset-show")
+    async def reset_show(request: Request, channel: str | None = None) -> dict:
+        only_from_our_page(request)
+        sent = await sent_json(request)
+        name = sent.get("show") if isinstance(sent, dict) else None
+        if not isinstance(name, str):
+            raise HTTPException(422, "Expected the name of a show")
+        selected = chosen(channel)
+        show = next((show for show in selected.schedule.shows() if show["name"] == name), None)
+        if show is None:
+            raise HTTPException(404, "No such show")
+        selected.reset_show(name)
+        station.journal.add(f"{show['title']} starts again from its first episode")
+        return {"message": f"{show['title']} starts again from its first episode"}
 
     @app.post("/api/replan", status_code=202)
     async def replan(request: Request, channel: str | None = None) -> dict:

@@ -265,6 +265,34 @@ class Schedule:
             )
             self.db.set_state(self.channel, "rotation", state)
 
+    def reset_show(self, series: str, now: float) -> None:
+        """``series`` starts again from its first episode after the one on air. The other shows
+        stay where they are, and so does the order in which the shows follow each other."""
+        if self.at(now) is None and self.upcoming(now, 1):
+            self.refresh(now)                            # the clock was wrong: close the gap first
+        episodes = self._episodes().get(series, [])
+        # Specials come before season 1 in the order of a show, but a show does not begin with them.
+        first = next((i for i, e in enumerate(episodes) if e.season != 0), 0)
+
+        def reset(state: dict) -> dict:
+            state.get("positions", {}).pop(series, None)
+            if first:
+                state.setdefault("positions", {})[series] = episodes[first - 1].sort_key
+            return state
+        with self.db.transaction():
+            current = self.at(now)
+            state = self.db.get_state(self.channel, "rotation", {})
+            if current is not None:
+                row = self.db.one("SELECT state_after FROM schedule WHERE id=?", current.id)
+                state = json.loads(row["state_after"])
+                self.db.execute("DELETE FROM schedule WHERE channel=? AND start>?", self.channel, current.start)
+            # Also in what has aired: a later change may go back to the state after one of those.
+            for row in self.db.query("SELECT id, state_after FROM schedule WHERE channel=?", self.channel):
+                self.db.execute("UPDATE schedule SET state_after=? WHERE id=?",
+                                json.dumps(reset(json.loads(row["state_after"]))), row["id"])
+            self.db.set_state(self.channel, "rotation", reset(state))
+        self.refresh(now)
+
     def _aired_in_block(self, current: Item) -> int:
         count = 0
         for row in self.db.query(
@@ -391,6 +419,13 @@ class Schedule:
                 self.db.execute("UPDATE schedule SET start=? WHERE id=?", cursor, following.id)
                 cursor += following.duration
         self.extend(now)
+
+    def set_lead(self, item: Item, seconds: float) -> None:
+        """The ident before ``item`` is now this long (the file was replaced); the rest moves."""
+        with self.db.transaction():
+            self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?",
+                            item.duration - item.lead + seconds, seconds, item.id)
+            self._retime(item.start)
 
     def end_ident(self, item: Item, moment: float) -> None:
         """The ident before ``item`` ends at ``moment`` (it cannot be played); the rest moves up."""

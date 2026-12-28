@@ -1,4 +1,4 @@
-"""The ident: a short clip of the channel itself, played between two shows."""
+"""The ident: a short clip of the channel itself, played in full between two episodes."""
 
 from __future__ import annotations
 

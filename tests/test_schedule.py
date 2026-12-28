@@ -203,7 +203,7 @@ def test_empty_library(tmp_path):
 
 def with_ident(tmp_path, shows, seconds=15, db=None, **options):
     schedule, db = make(tmp_path, shows, db, **options)
-    schedule.config.ident.enabled = True
+    schedule.config.ident.enabled, schedule.config.ident.between = True, "shows"
     schedule.ident_seconds = seconds
     return schedule, db
 
@@ -251,6 +251,72 @@ def test_an_existing_schedule_follows_the_ident(tmp_path):
     schedule.ident_seconds = 0
     schedule.refresh(T0)
     assert not any(lead for _, lead in leads(schedule))
+    contiguous(schedule)
+
+
+# --- "Reset progress" ---
+
+def test_one_show_starts_again_and_the_others_go_on(tmp_path):
+    schedule, db = make(tmp_path, {"A": 9, "B": 9, "C": 9}, block_size=2, hours_ahead=6)
+    schedule.prepare(T0)
+    assert codes(schedule.between(T0, T0 + 6 * HOUR)) == "A1 A2 B1 B2 C1 C2 A3 A4 B3 B4 C3 C4 A5 A6 B5 B6 C5 C6"
+    now = T0 + 7 * 1200 + 60                                        # A4 is on air
+    on_air = schedule.at(now)
+    schedule.reset_show("B", now)
+    assert schedule.at(now) == on_air
+    after = "A1 A2 B1 B2 C1 C2 A3 A4 B1 B2 C3 C4 A5 A6 B3 B4 C5 C6"
+    assert codes(schedule.between(T0, T0 + 6 * HOUR)) == after
+    again = Schedule(schedule.config, db, "c")                      # the server was started again
+    again.prepare(now)
+    assert codes(again.between(T0, T0 + 6 * HOUR)) == after
+    again.replan(now)
+    assert codes(again.between(T0, T0 + 6 * HOUR)) == after
+
+
+def test_the_show_on_air_starts_again_after_its_episode(tmp_path):
+    schedule, db = make(tmp_path, {"A": 9, "B": 9}, block_size=4, hours_ahead=4)
+    schedule.prepare(T0)
+    now = T0 + 8 * 1200 + 60                                        # A5
+    schedule.reset_show("A", now)
+    assert codes(schedule.between(now, T0 + 5 * HOUR)).startswith("A5 A1 A2 A3 B5 B6 B7")
+    schedule.reset_show("A", now)                                   # twice makes no difference
+    assert codes(schedule.between(now, T0 + 5 * HOUR)).startswith("A5 A1 A2 A3 B5")
+    # The next one vanishes: the state kept with the episode on air must know about the reset too.
+    db.execute("UPDATE episodes SET status='missing' WHERE series='A' AND episode=1")
+    schedule.refresh(now)
+    assert codes(schedule.between(now, T0 + 5 * HOUR)).startswith("A5 A2 A3 A4 B5")
+
+
+def test_a_show_with_specials_starts_again_from_season_one(tmp_path):
+    schedule, db = make(tmp_path, {"A": 4, "B": 4}, block_size=1, hours_ahead=3)
+    schedule.config.library.include_specials = True
+    db.execute("INSERT INTO episodes(path, series, season, episode, title, sort_key, signature, duration, media,"
+               " status) VALUES('A/s.mkv','A',0,90,'',?,'x',1200,'{}','ok')", json.dumps([0, 0, 90, [], ""]))
+    schedule.prepare(T0)
+    schedule.reset_show("A", T0 + 4 * 1200 + 60)
+    assert codes(schedule.between(T0, T0 + 3 * HOUR)).startswith("A90 B1 A1 B2 A2 B3 A1 B4 A2")
+
+
+def test_an_ident_before_every_episode_by_default(tmp_path):
+    """Also within a block of the same show, and in a programme made before that was the default."""
+    from comedylocal.config import IdentConfig
+    schedule, db = with_ident(tmp_path, {"A": 6, "B": 6}, 20, block_size=4, hours_ahead=3)
+    schedule.prepare(T0)
+    assert [name for name, lead in leads(schedule) if lead] == ["B1", "A5"]
+    schedule.config.ident.between = IdentConfig().between
+    schedule.refresh(T0 + 100)                                      # what a new version does at its first start
+    assert [lead for _, lead in leads(schedule)] == [0] + [20] * (len(leads(schedule)) - 1)
+    contiguous(schedule)
+
+
+@pytest.mark.parametrize("seconds", [5, 40])
+def test_the_ident_was_replaced_by_one_of_another_length(tmp_path, seconds):
+    schedule, _ = with_ident(tmp_path, {"A": 4, "B": 4}, 20, block_size=2, hours_ahead=2)
+    schedule.prepare(T0)
+    item = schedule.at(T0 + 2405)
+    schedule.set_lead(item, seconds)
+    changed = schedule.get(item.id)
+    assert (changed.start, changed.duration, changed.lead) == (item.start, 1200 + seconds, seconds)
     contiguous(schedule)
 
 

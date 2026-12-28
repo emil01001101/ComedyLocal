@@ -34,8 +34,9 @@ AHEAD = 8                  # an HLS player wants three segments before it starts
 MAX_LAG = 10
 KEPT = 12                  # encoded pages; most come back within the same minute
 
-_BACKGROUND, _ROW, _CURRENT, _BAR = (16, 15, 12), (28, 26, 22), (66, 50, 18), (255, 194, 71)
-_TEXT, _DIM = (255, 255, 255), (190, 184, 172)
+# The colours of the logo: cream and sage green on dark blue.
+_BACKGROUND, _ROW, _CURRENT, _BAR = (16, 21, 32), (26, 33, 48), (47, 66, 80), (157, 190, 181)
+_TEXT, _DIM = (247, 243, 235), (176, 184, 192)
 
 
 class GuideChannel(Live):

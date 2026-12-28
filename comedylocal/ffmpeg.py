@@ -6,6 +6,7 @@ import asyncio
 import ctypes
 import logging
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -14,6 +15,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import hardware
 from .config import Config, VideoConfig
 
 log = logging.getLogger(__name__)
@@ -190,6 +192,7 @@ class Tools:
     version: str = "unknown"
     initial_burst: bool = True  # -readrate_initial_burst, FFmpeg 6.1+
     catchup: bool = True        # -readrate_catchup, FFmpeg 8.0+
+    hevc_hardware: tuple[str, ...] = ()     # pixel formats of H.265 files the hardware decodes
 
 
 def _find(name: str, configured: str, config: Config) -> str:
@@ -255,7 +258,7 @@ class Encoder:
 def candidates(kind: str, video: VideoConfig) -> list[Encoder]:
     if kind == "cpu":
         return [Encoder("cpu", "libx264", options=[
-            "-preset", video.x264_preset, "-bf", "2", "-sc_threshold", "0",
+            "-preset", hardware.x264_preset() if video.x264_preset == "auto" else video.x264_preset, "-bf", "2", "-sc_threshold", "0",
             "-keyint_min", str(video.fps * 2), "-pix_fmt", "yuv420p",
         ])]
     if kind == "nvenc":
@@ -313,7 +316,7 @@ async def _works(tools: Tools, encoder: Encoder, video: VideoConfig) -> str | No
 
 
 async def choose_encoder(tools: Tools, video: VideoConfig) -> Encoder:
-    kinds = ["nvenc", "qsv", "vaapi", "amf", "v4l2m2m"] if video.encoder == "auto" else [video.encoder]
+    kinds = hardware.encoders() if video.encoder == "auto" else [video.encoder]
     for kind in kinds:
         if kind == "cpu":
             break
@@ -329,3 +332,41 @@ async def choose_encoder(tools: Tools, video: VideoConfig) -> Encoder:
         raise FFmpegError(f"No working H.264 encoder. libx264 says: {error}")
     log.info("Video encoder: libx264 (processor)")
     return encoder
+
+
+# --- decoder -------------------------------------------------------------------------------
+
+async def check_hevc_decoder(tools: Tools, kind: str = "drm") -> tuple[str, ...]:
+    """The pixel formats of H.265 that the hardware decodes exactly as the processor does.
+
+    Both Raspberry Pis have such a decoder, but it needs the FFmpeg of Raspberry Pi OS and
+    a kernel that agrees with it, so nothing is taken for granted.
+    """
+    base = [tools.ffmpeg, "-hide_banner", "-nostdin", "-loglevel"]
+    output = {"drm": "drm_prime"}.get(kind, kind)
+    good = []
+    with tempfile.TemporaryDirectory(prefix="comedylocal-") as folder:
+        for pixels in ("yuv420p", "yuv420p10le"):
+            sample = str(Path(folder) / f"{pixels}.mkv")
+            code, _, _ = await run([
+                *base, "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25", "-frames:v", "10",
+                "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none",
+                "-pix_fmt", pixels, sample,
+            ], 60)
+            if code != 0:
+                continue
+            # FFmpeg goes on with the processor if the hardware refuses, so ask what it used.
+            code, _, details = await run([
+                *base, "verbose", "-hwaccel", kind, "-hwaccel_output_format", output, "-i", sample,
+                "-f", "null", "-",
+            ], 30)
+            if code != 0 or not re.search(rf"pix_?fmt:{output}\b", details):
+                continue
+            pictures = [
+                await run([*base, "error", *extra, "-i", sample, "-pix_fmt", pixels, "-f", "framemd5", "pipe:1"], 30)
+                for extra in ((), ("-hwaccel", kind))
+            ]
+            if pictures[0][:2] == pictures[1][:2] and pictures[0][0] == 0:
+                good.append(pixels)
+    log.info("Hardware decoder for H.265: %s", ", ".join(good) or "not usable, the processor decodes")
+    return tuple(good)

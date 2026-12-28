@@ -53,7 +53,8 @@ class Logo:
 
     def _prepare(self, path: Path, video: VideoConfig) -> Overlay:
         options = self.config.logo
-        margin = round(options.margin * video.height / self.config.video.height)
+        margin, side = (round(m * video.height / self.config.video.height)
+                        for m in (options.margin, options.margin_side))
         info = path.stat()
         material = [str(path), info.st_size, info.st_mtime_ns, options.size_percent, options.opacity,
                     video.width, video.height]
@@ -76,6 +77,6 @@ class Logo:
         with Image.open(target) as picture:
             width, height = picture.size
         vertical, horizontal = options.corner.split("-")
-        x = margin if horizontal == "left" else video.width - width - margin
+        x = side if horizontal == "left" else video.width - width - side
         y = margin if vertical == "top" else video.height - height - margin
         return Overlay(target, max(0, min(x, video.width - width)), max(0, min(y, video.height - height)))

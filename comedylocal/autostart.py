@@ -15,6 +15,7 @@ from .ffmpeg import IS_WINDOWS
 NAME = "ComedyLocal"
 PROJECT = Path(__file__).resolve().parent.parent
 UNIT = Path("/etc/systemd/system/comedylocal.service")
+MARK = "Written by ComedyLocal"
 
 
 def systemd_unit(config_file: Path, data_dir: Path, user: str, groups: list[str]) -> str:
@@ -24,16 +25,19 @@ def systemd_unit(config_file: Path, data_dir: Path, user: str, groups: list[str]
 
     command = f"{quoted(sys.executable)} -m comedylocal --config {quoted(config_file)}".replace("$", "$$")
     return f"""\
-# Written by ComedyLocal (--autostart).
+# {MARK}: ./start.sh install-service writes it again.
 [Unit]
 Description=ComedyLocal TV channel
-After=network.target
+Wants=network-online.target
+After=network-online.target
+# Never give up, no matter how often it had to be started again.
+StartLimitIntervalSec=0
 
 [Service]
 User={user}
 WorkingDirectory={str(PROJECT).replace("%", "%%")}
 ExecStart={command}
-Restart=on-failure
+Restart=always
 RestartSec=5
 # 2 = wrong settings or no FFmpeg, which restarting does not fix.
 RestartPreventExitStatus=2
@@ -111,11 +115,15 @@ def install(config: Config, config_file: Path) -> None:
         else:
             if not Path("/run/systemd/system").is_dir():
                 raise ConfigError("Automatic start needs systemd, which this computer does not use.")
+            if UNIT.exists() and MARK not in UNIT.read_text(encoding="utf-8", errors="replace"):
+                raise ConfigError(f"{UNIT} was not written by ComedyLocal, so it is left as it is.\n"
+                                  "  Remove it first if you do not need it.")
             import grp
             import pwd
 
             root = os.geteuid() == 0
-            user = (root and os.environ.get("SUDO_USER")) or pwd.getpwuid(os.geteuid()).pw_name
+            # For root, whoever owns the data: the service must be able to write there.
+            user = pwd.getpwuid(config.data_dir.stat().st_uid if root else os.geteuid()).pw_name
             known = {group.gr_name for group in grp.getgrall()}
             groups = [name for name in ("video", "render") if name in known]
             file = Path(folder) / UNIT.name
@@ -127,6 +135,6 @@ def install(config: Config, config_file: Path) -> None:
                 [*sudo, "systemctl", "enable", UNIT.name],
                 [*sudo, "systemctl", "restart", UNIT.name],
             ], "this user must be allowed to use sudo.")
-            undo = f"sudo systemctl disable --now {UNIT.stem}"
+            undo = "./start.sh uninstall-service\nOther commands: ./start.sh status, logs, stop, start, restart"
     print(f"{NAME} is running and will start with the computer.\n"
           f"If it is also open in another window, close that one.\nTo undo: {undo}")

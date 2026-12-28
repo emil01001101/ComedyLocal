@@ -73,7 +73,8 @@ def test_quality_levels(tmp_path):
     assert quality.levels(make_config(tmp_path, video={"x264_preset": "veryfast"}), cpu)[1][1].options[1] == "ultrafast"
     assert sizes(Encoder("vaapi", "h264_vaapi")) == [full, medium, half]
     assert sizes(cpu, adapt=False) == [full]
-    assert sizes(cpu, width=640, height=360, x264_preset="ultrafast") == [(640, 360)]
+    fastest = Encoder("cpu", "libx264", options=["-preset", "ultrafast"])
+    assert sizes(fastest, width=640, height=360) == [(640, 360)]
 
 
 def test_only_a_lasting_delay_counts_as_too_slow():
@@ -119,7 +120,7 @@ def test_a_slow_computer_gets_a_smaller_picture(tools, tmp_path, clips, monkeypa
 def assert_regular(file):
     """Nothing is repeated, and at most a few frames miss where FFmpeg was started again:
     those that are sent after a frame that follows them."""
-    times = sorted(float(p["pts_time"]) for p in packets(file, "v"))
+    times = sorted(float(p["pts_time"]) for p in packets(file, "v"))[:-3]   # the recording ends anywhere
     steps = [round((b - a) * 25) for a, b in zip(times, times[1:])]
     assert len(times) > 50 and min(steps) == 1 and sum(steps) - len(steps) <= 3
 
@@ -136,6 +137,12 @@ def test_banner_times():
 
     def at(start, duration):
         return windows(config, Item(1, start, duration, _item().episode))
+    assert at(3600, 1300) == at(4200, 1300) == [(400, 410)]         # when 15 minutes are left
+    assert at(3600, 2700) == [(1800, 1810)]                         # once, however long the episode
+    assert at(3600, 900) == at(3600, 930) == [(60, 70)]             # short episodes: after the first minute
+    assert at(3600, 60) == [(30, 40)]
+    assert windows(config, Item(1, 3600, 1320, _item().episode, 20)) == [(400, 410)]     # without the ident
+    config.banner.every_minutes, config.banner.before_end = 15, 0
     for start in (3600, 3660, 4200):                                # whatever the clock says
         assert at(start, 1200) == [(900, 910)]
     assert at(3600, 2700) == [(900, 910), (1800, 1810)]
@@ -161,40 +168,71 @@ def test_banner_is_beside_the_logo(tmp_path):
     def width(overlay):
         with Image.open(overlay.file) as picture:
             return picture.width
+
+    def middle(overlay):
+        with Image.open(overlay.file) as picture:
+            assert picture.height < 30                                                 # of 360: small
+            return overlay.y + picture.height / 2
     overlay = banner.overlay(item, following, 0, config, logo)
-    assert overlay.visible == ((900, 910),)
-    assert overlay.y == logo.y and 0 < overlay.x - (logo.x + width(logo)) < 15
-    assert banner.overlay(item, following, 905, config, logo).visible == ((0, 5),)
-    assert banner.overlay(item, following, 910, config, logo) is None
+    assert overlay.visible == ((300, 310),) and overlay.fade == 2
+    assert abs(middle(overlay) - middle(logo)) <= 1 and 0 < overlay.x - (logo.x + width(logo)) < 15
+    assert banner.overlay(item, following, 305, config, logo).visible == ((-5, 5),)
+    assert banner.overlay(item, following, 310, config, logo) is None
     assert banner.overlay(item, following, 0, config, None).x == logo.x                # no logo: in its place
     config.logo.corner = "top-right"
     logo = Logo(config).overlay()
     overlay = banner.overlay(item, following, 0, config, logo)
-    assert overlay.y == logo.y and 0 < logo.x - (overlay.x + width(overlay)) < 15
+    assert abs(middle(overlay) - middle(logo)) <= 1 and 0 < logo.x - (overlay.x + width(overlay)) < 15
     config.logo.corner = "bottom-left"                                                 # never over the subtitles
     overlay = banner.overlay(item, following, 0, config, Logo(config).overlay())
-    assert overlay.y < 60 and overlay.x == overlay.y
+    assert overlay.y == 60 and overlay.x == 96
     long = _item(title="Very " * 100).episode
-    assert width(banner.overlay(item, long, 0, config)) < 640 * 0.55
+    assert width(banner.overlay(item, long, 0, config)) <= 640 * 0.33
 
 
-def test_banner_is_in_the_picture_only_at_its_time(tools, tmp_path):
+@pytest.mark.parametrize("fade", [0, 1])
+def test_banner_is_in_the_picture_only_at_its_time(tools, tmp_path, fade):
     from comedylocal.stream import command
     from pipeline import FAST, episode_of
     from test_splice import frame_at
     import subprocess
-    config = make_config(tmp_path, banner={"seconds": 3, "before_end": 5, "every_minutes": 0})
+    config = make_config(tmp_path, banner={"seconds": 3, "before_end": 5, "fade_seconds": fade})
     clip = make_clip(tmp_path / "media/Show/a.mp4", 10, color="white", size="640x360", audio=())
     episode = asyncio.run(episode_of(tools, config, clip))
     overlay = Banner(config).overlay(Item(1, 0, 10, episode), _item().episode, 2, config)
     encoder = Encoder("cpu", "libx264", options=["-preset", "ultrafast"])
     args = command.build(config, tools, encoder, clip, episode.media, 2, 8, FAST, None, None, overlay)
     (tmp_path / "out.ts").write_bytes(subprocess.run(args, check=True, capture_output=True).stdout)
-    dark = {}
-    for second in (2.5, 4, 5.5, 6.5):
+
+    def light(second):
         picture = frame_at(tmp_path / "out.ts", second, tmp_path / f"{second}.png")
-        dark[second] = min(picture.getpixel((overlay.x + 6, overlay.y + 6))) < 120
-    assert dark == {2.5: False, 4: True, 5.5: True, 6.5: False}
+        with Image.open(overlay.file) as card:
+            return min(picture.getpixel((overlay.x + card.width - 3, overlay.y + card.height // 2)))
+    assert light(2.8) > 230 and light(6.3) > 230 and light(7.5) > 230
+    full = light(4.5)
+    assert full < 120
+    for second in (3.5, 5.5):                                        # half way in, and out
+        assert (full + 30 < light(second) < 210) if fade else light(second) == pytest.approx(full, abs=4)
+
+
+def test_banner_goes_on_after_ffmpeg_was_started_again(tools, tmp_path):
+    """It does not fade in a second time, and a picture that goes on for ever does not hide a short file."""
+    from comedylocal.stream import command
+    from pipeline import FAST, episode_of
+    from test_splice import frame_at
+    import subprocess
+    config = make_config(tmp_path)
+    clip = make_clip(tmp_path / "media/Show/a.mp4", 4, color="white", size="640x360", audio=())
+    episode = asyncio.run(episode_of(tools, config, clip))
+    Image.new("RGBA", (40, 20), (0, 0, 0, 255)).save(tmp_path / "card.png")
+    card = command.Overlay(tmp_path / "card.png", 100, 100, ((-3, 2), (200, 210)), 1)
+    encoder = Encoder("cpu", "libx264", options=["-preset", "ultrafast"])
+    args = command.build(config, tools, encoder, clip, episode.media, 0, 60, FAST, None, None, card)
+    done = subprocess.run(args, check=True, capture_output=True, timeout=30)
+    (tmp_path / "out.ts").write_bytes(done.stdout)
+    light = [min(frame_at(tmp_path / "out.ts", s, tmp_path / "f.png").getpixel((120, 110))) for s in (0.2, 1.5, 2.5)]
+    assert light[0] < 40 and 90 < light[1] < 170 and light[2] > 230
+    assert max(float(p["pts_time"]) for p in packets(tmp_path / "out.ts", "v")) < 12
 
 
 def test_a_change_on_air_is_seen_without_a_break(tools, tmp_path, clips):  # noqa: F811
@@ -301,8 +339,9 @@ def test_a_vanished_show_is_noticed_as_a_whole(tools, tmp_path):
         library = Library(make_config(tmp_path), db, tools)
         await library.scan()
         (media / "B").rename(tmp_path / "away")
-        episode = Episode(3, "B/2.mkv", "B", None, 2, "", [], 3, {}, "ok")
-        await library.mark_missing(episode)
+        # Files are read at the same time, so their numbers come in any order.
+        number = db.query("SELECT id FROM episodes WHERE path='B/2.mkv'")[0]["id"]
+        await library.mark_missing(Episode(number, "B/2.mkv", "B", None, 2, "", [], 3, {}, "ok"))
         return {row["path"]: row["status"] for row in db.query("SELECT path, status FROM episodes")}
     assert asyncio.run(go()) == {"A/1.mkv": "ok", "B/1.mkv": "missing", "B/2.mkv": "missing"}
 
@@ -335,6 +374,17 @@ def test_settings_guide_and_health_over_http(tools, tmp_path, shows):  # noqa: F
                 assert (await http.post("/api/replan", headers=there)).status_code == code, name
             assert (await http.get("/api/replan")).status_code == 405
             assert (await http.post("/api/replan", headers=own)).status_code == 202
+
+            show = {"show": "Țara & Râsul"}
+            assert (await http.post("/api/reset-show", json=show, headers=foreign)).status_code == 403
+            assert (await http.get("/api/reset-show")).status_code == 405
+            for body, code in (({"show": "Other"}, 404), ({"show": 5}, 422), ([], 422), ({}, 422)):
+                assert (await http.post("/api/reset-show", json=body, headers=own)).status_code == code
+            number = [i.episode.number for i in channel.schedule.upcoming(0, 9)][0]
+            answer = await http.post("/api/reset-show", json=show, headers=own)
+            assert answer.status_code == 200 and "starts again" in answer.json()["message"]
+            assert [i.episode.number for i in channel.schedule.upcoming(0, 9)][:3] == [number, 1, 2]
+            assert any("starts again" in e["text"] for e in (await http.get("/api/health")).json()["events"])
 
             programme = (await http.get("/api/guide")).json()["programme"]
             assert programme[-1]["end"] - programme[0]["start"] > 40 * 3600

@@ -17,7 +17,9 @@ class Overlay:
     file: Path
     x: int
     y: int
-    visible: tuple[tuple[float, float], ...] = ()    # from, to: seconds of this stretch; empty = always
+    # From, to: seconds of this stretch; before 0 = it was already there. Empty = always.
+    visible: tuple[tuple[float, float], ...] = ()
+    fade: float = 0                                  # seconds, at both ends of every such time
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,24 @@ def video_chain(config: Config, source: dict) -> str:
     ])
 
 
+def _faded(overlay: Overlay, fps: int) -> str:
+    """The picture as a video in which it appears and disappears gradually."""
+    # Converted once, then repeated: overlaying it costs next to nothing.
+    steps = ["format=yuva420p", "loop=loop=-1:size=1", f"setpts=N/{fps}/TB"]
+    for begin, end in overlay.visible:
+        during = f"enable='between(t,{max(0, begin):.3f},{end:.3f})'"
+        if begin >= 0:
+            steps.append(f"fade=t=in:st={begin:.3f}:d={overlay.fade:.3f}:alpha=1:{during}")
+        gone = max(0, end - overlay.fade)
+        steps.append(f"fade=t=out:st={gone:.3f}:d={end - gone:.3f}:alpha=1:{during}")
+    return ",".join(steps)
+
+
+def hardware_decoded(tools: Tools, media: dict) -> bool:
+    video = media["video"]
+    return video.get("codec") == "hevc" and video.get("pixels") in tools.hevc_hardware
+
+
 def build(
     config: Config, tools: Tools, encoder: Encoder, source: Path, media: dict,
     position: float, duration: float, burst: float,
@@ -97,6 +117,8 @@ def build(
     if tools.catchup:
         # Without it FFmpeg 8 takes the burst for a delay and throttles it to 1.05x.
         args += ["-readrate_catchup", "50"]
+    if hardware_decoded(tools, media):
+        args += ["-hwaccel", "drm"]
     args += ["-ss", f"{position:.3f}", "-i", str(source)]
     inputs = 1
 
@@ -117,13 +139,17 @@ def build(
     for name, overlay in (("branded", logo), ("announced", banner)):
         if overlay is None:
             continue
+        shown, until, when = f"{inputs}:v", "eof_action=repeat", ""
+        if overlay.visible and overlay.fade:
+            args += ["-framerate", str(video.fps)]
+            graph.append(f"[{shown}]{_faded(overlay, video.fps)}[{name}_picture]")
+            shown, until = f"{name}_picture", "shortest=1"       # it would go on for ever
         args += ["-i", str(overlay.file)]
-        when = ""
         if overlay.visible:
-            times = "+".join(f"between(t,{begin:.3f},{end:.3f})" for begin, end in overlay.visible)
+            times = "+".join(f"between(t,{max(0, begin):.3f},{end:.3f})" for begin, end in overlay.visible)
             when = f":enable='{times}'"
         graph.append(
-            f"[{picture}][{inputs}:v]overlay={overlay.x}:{overlay.y}:eof_action=repeat{when}[{name}]")
+            f"[{picture}][{shown}]overlay={overlay.x}:{overlay.y}:{until}{when}[{name}]")
         picture = name
         inputs += 1
     graph.append(f"[{picture}]format=yuv420p{encoder.filter_suffix}[v]")

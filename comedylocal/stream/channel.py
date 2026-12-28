@@ -119,6 +119,10 @@ class Channel(Live):
         self.schedule.replan(self.settled_until())
         self._keep_picture_right()
 
+    def reset_show(self, series: str) -> None:
+        self.schedule.reset_show(series, self.settled_until())
+        self._keep_picture_right()
+
     # --- the picture ---
 
     def quality(self) -> tuple[Config, Encoder, bool]:
@@ -281,6 +285,9 @@ class Channel(Live):
                 failed_item = item.id
                 log.error("%s: FFmpeg failed on %s (%d/%d): %s",
                           self.id, item.episode.path, failures, MAX_FAILURES, problem)
+                if command.hardware_decoded(self.tools, item.episode.media):
+                    self.tools.hevc_hardware = ()        # it can stop working, like any driver
+                    self._report("H.265 files are decoded by the processor from now on")
                 if failures == MAX_FAILURES - 1 and self.encoder.kind != "cpu":
                     # Perhaps it is not the file: graphics drivers can stop working at any time.
                     self.encoder = await choose_encoder(self.tools, self.config.video)
@@ -319,6 +326,11 @@ class Channel(Live):
             await self.load_ident()                      # it may have been replaced
             if not self.ident.seconds:
                 return "no usable file"
+            if abs(self.ident.seconds - item.lead) > 0.5 / self.config.video.fps:
+                # Another clip than the one the programme was made for: it is still played in full.
+                self.schedule.set_lead(item, self.ident.seconds)
+                self.schedule.refresh(start)
+                return None
             source, media, name = self.ident.path, self.ident.media, "ident"
         preparation = self.preparer.start(episode)
         following = self.schedule.upcoming(item.start, 2)

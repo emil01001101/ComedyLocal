@@ -69,6 +69,7 @@
           <legend>Shows on the channel</legend>
           <ul id="shows"></ul>
         </fieldset>
+        <p id="reset-answer" role="status"></p>
         <fieldset>
           <legend>Order of the shows</legend>
           <label class="choice"><input type="radio" name="order" value="alphabetical"> Alphabetical</label>
@@ -94,9 +95,9 @@
         </fieldset>
         <fieldset>
           <legend>Announcement of the next episode</legend>
-          <label class="choice"><input id="banner-on" type="checkbox"> Show it from time to time, beside the logo</label>
+          <label class="choice"><input id="banner-on" type="checkbox"> Show it for a moment towards the end of an episode, beside the logo</label>
           <p class="field">
-            <label for="banner-text">Its first line</label>
+            <label for="banner-text">Its first words</label>
             <input id="banner-text" type="text" maxlength="40" autocomplete="off">
           </p>
         </fieldset>
@@ -107,6 +108,18 @@
         <p class="quiet">Everybody sees the change: the logo and the announcement within seconds, the shows after the current episode.</p>
       </form>
     </section>
+
+    <dialog id="reset" aria-labelledby="reset-title" aria-describedby="reset-text">
+      <form method="dialog">
+        <h1 id="reset-title">Reset episode progress?</h1>
+        <p id="reset-text"><strong id="reset-show"></strong> will start again from season 1, episode 1,
+          after the episode on air. The other shows stay where they are. This cannot be undone.</p>
+        <p class="buttons">
+          <button value="cancel" autofocus>Cancel</button>
+          <button value="reset" class="primary">Reset progress</button>
+        </p>
+      </form>
+    </dialog>
 
     <section aria-labelledby="health-title">
       <h2 id="health-title">Station</h2>

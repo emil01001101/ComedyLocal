@@ -13,14 +13,14 @@ It runs entirely on your computer. After installation it needs no internet and n
   chooses their own in the player, without affecting anybody else. Subtitles are off at first.
 - The programme is on the TV too: inside the channel, as in digital television, and on a second
   channel that shows the next six hours on the screen, for any player.
-- A short clip of the channel is played between two shows.
+- A short clip of the channel is played after every episode.
 - Hardware encoding (NVENC, Quick Sync, VAAPI, AMF, Raspberry Pi 4) when it really works, otherwise x264.
 - Sent in Full HD (1920x1080, 25 pictures per second), never more. Larger files, such as 4K, are reduced.
 - Shows, their order, the logo and the "Up next" announcement can be changed from the web page while
   the channel is on air.
 - It looks after itself: new files are noticed within minutes, and a computer that is too slow gets
   a smaller picture instead of a stuttering one.
-- One Python program, for Linux and Windows.
+- One Python program, for Linux, Raspberry Pi 4 and 5, and Windows. On Linux it can be a systemd service.
 
 > [!WARNING]
 > **For the local network only.** There is no password. Do not open or forward port 8383 in your
@@ -28,9 +28,9 @@ It runs entirely on your computer. After installation it needs no internet and n
 
 ## Contents
 
-[Requirements](#requirements) · [Folder layout](#folder-layout) · [Linux](#install-on-linux) · [Windows](#install-on-windows) ·
+[Requirements](#requirements) · [Folder layout](#folder-layout) · [Raspberry Pi](#raspberry-pi-4-and-5) · [Linux](#install-on-linux) · [Service](#run-it-as-a-service) · [Windows](#install-on-windows) ·
 [Players](#add-the-channel-to-a-player) · [Languages](#change-the-audio-or-subtitle-language) ·
-[Logo](#replace-the-logo) · [Clip between shows](#the-clip-between-shows) · [Settings](#settings) · [Firewall](#firewall) ·
+[Logo](#replace-the-logo) · [Clip between episodes](#the-clip-between-episodes) · [Settings](#settings) · [Firewall](#firewall) ·
 [Problems](#common-problems) · [How it works](#how-it-works) · [Choices](#choices-made) ·
 [Tests](#tests) · [Alternatives](#alternatives)
 
@@ -47,18 +47,27 @@ about 6 Mbit/s of network.
 - **Players:** anything that plays 1080p H.264, including Android and Android TV. Android cannot be
   the server.
 
-### Raspberry Pi 4
+### Raspberry Pi 4 and 5
 
-Meant to work for a home with up to five viewers, but **not tested on a real one yet**:
+`start.sh` recognises both (also the 400, the 500 and the Compute Modules), and the server chooses the settings
+that suit them. This is meant for a home with up to five viewers, but it was **not tested on real ones yet**.
 
-- Use the 64-bit Raspberry Pi OS based on Debian 13 (its FFmpeg is new enough), 4 GB of memory and
-  a network cable: five viewers need about 30 Mbit/s.
-- The board's own H.264 encoder is found automatically. The log must say `Video encoder:
-  h264_v4l2m2m`; if it says `libx264`, add your user to the `video` group and restart.
-- Prefer H.264 files up to Full HD. 4K and 10-bit HEVC files are probably too much for it.
-- If it cannot keep up with Full HD, the picture is made smaller by itself. To choose the size
-  yourself, set 1280x720 under `[video]`.
-- A Raspberry Pi 5 has no H.264 encoder and uses its faster processor instead.
+| | Raspberry Pi 4 | Raspberry Pi 5 |
+| --- | --- | --- |
+| Encoding (H.264) | By the board's encoder; if that fails, x264 with the `ultrafast` preset | By the processor, x264 with the `superfast` preset: this board has no H.264 encoder |
+| Decoding H.265 files | By the board, if the test at startup succeeds | The same |
+| Decoding other files | By the processor | By the processor |
+
+- **System:** the 64-bit Raspberry Pi OS. Version 12 (Bookworm) is the oldest that works; 13 (Trixie) is better, because
+  its FFmpeg is newer than 6.1 and episodes change faster. Use Raspberry Pi OS's own `ffmpeg` package: only that one
+  can use the board's H.265 decoder.
+- **Hardware:** 4 GB of memory, a good power supply, and a network cable: five viewers need about 30 Mbit/s.
+- **What it found** is in the log at startup, for example `Raspberry Pi 4 Model B Rev 1.5: using settings that suit it`,
+  `Hardware decoder for H.265: …` and `Video encoder: h264_v4l2m2m`. If a Raspberry Pi 4 says `libx264`, add your user
+  to the `video` group and restart. `./start.sh --check` shows the same without starting.
+- Hardware decoding is used only if a sample comes out exactly as from the processor. If it fails later, the processor takes over.
+- Prefer files up to Full HD. If the board cannot keep up, the picture is made smaller by itself. To choose the size
+  yourself, set 1280x720 under `[video]`; your own `encoder` and `x264_preset` always win over the automatic ones.
 
 ## Folder layout
 
@@ -128,14 +137,44 @@ prefer to manage Python yourself:
 python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt && python -m comedylocal
 ```
 
-**Start with the computer:** run this once. It asks for your password, because it adds a systemd
-service.
+### On a Raspberry Pi
+
+If `git` is missing, install it first: `sudo apt install git`. The first `./start.sh` installs FFmpeg and Python's
+`venv` with `apt` if they are missing (it asks for your password), then the Python packages for ARM.
 
 ```bash
-./start.sh --autostart
+git clone https://github.com/emil01001101/ComedyLocal.git && cd ComedyLocal
 ```
 
-To undo: `sudo systemctl disable --now comedylocal`.
+```bash
+./start.sh install-service --media "/media/series"
+```
+
+### Run it as a service
+
+On a Linux with systemd, run this once, without `sudo`; it asks for your password itself:
+
+```bash
+./start.sh install-service
+```
+
+If there is no `config.toml` yet, add `--media "/media/series"`. From then on ComedyLocal runs in the background, without a terminal, starts with the
+computer, and is started again within seconds if it ever crashes. It runs as your user, not as the administrator,
+and can write only to its `data` folder.
+
+| Command | What it does |
+| --- | --- |
+| `./start.sh status` | Shows whether it runs |
+| `./start.sh logs` | Shows its messages and follows them; Ctrl+C leaves |
+| `./start.sh restart` | After a change in `config.toml` |
+| `./start.sh stop`, `./start.sh start` | Until the next reboot; it starts with the computer again |
+| `./start.sh uninstall-service` | Removes the service. Settings, data and shows stay |
+
+The usual commands work too: `systemctl status comedylocal`, `journalctl -u comedylocal`.
+
+Installing again is safe: there is only ever one service, `/etc/systemd/system/comedylocal.service`, which is
+written again and restarted. Do that after an update or if you move the folder. A manual start, `./start.sh`, still works as before;
+stop the service first. Only wrong settings or a missing FFmpeg keep the service from being started again: `./start.sh logs` says what to correct.
 
 **Hardware encoding:** the user that runs ComedyLocal must be allowed to use the graphics card,
 usually by being in the `video` and `render` groups.
@@ -188,7 +227,7 @@ Once started, the server needs nobody, on any system:
 | The graphics encoder stops working | Another encoder is chosen, at worst the processor. |
 | The clock was wrong and is corrected (a Raspberry Pi has no battery for it) | The programme moves to the right time. |
 | A power cut damages the database | It is set aside as `comedylocal.db.damaged` and a new one is made. The schedule begins again. |
-| The server itself ends | With `--autostart`, the system starts it again. |
+| The server itself ends | As a [service](#run-it-as-a-service), or on Windows with `--autostart`, the system starts it again. |
 
 What happened lately is on the web page, under *Station*, together with the episodes that cannot be
 played. The details are in `data/comedylocal.log`, which never grows beyond 3 MB.
@@ -296,29 +335,35 @@ the file name; `Example.Show.S01E05.mkv` has none, so the guide shows `Example S
 ## Replace the logo
 
 The logo is long and low, see-through, and in the top left corner. `opacity` under `[logo]` makes it fainter
-or stronger: `0.35` as delivered, `0` invisible, `1` solid.
+or stronger: `0.84` as delivered, `0` invisible, `1` solid.
 
 Replace `assets/logo.png` with your own PNG, ideally with a transparent background and at least
 400 pixels wide. The new logo is picked up at the next episode, and the guide and
-web page use the same file. Size, corner, opacity and margin are under `[logo]`. If the file is
+web page use the same file. Size, corner, opacity and margins are under `[logo]`. If the file is
 missing or damaged, the channel carries on without a logo and the log says so.
 
-## The clip between shows
+## The clip between episodes
 
-When one show ends and another begins, the channel plays `assets/ident.mp4`: 15 seconds, Full HD, without the
-logo or the announcement over it. It is part of the schedule, so everybody sees it at the same moment, and in
-the guide it belongs to the episode that follows.
+After every episode the channel plays `assets/ident.mp4`, a short Full HD clip, without the logo or the
+announcement over it. The episode ends, the clip is played in full, and the next episode begins. It is part of the schedule,
+so everybody sees it at the same moment, and in the guide it belongs to the episode that follows.
 
-To use your own, replace the file or set `file` under `[ident]`; 1920x1080 at 25 pictures per second needs no
-conversion of size or speed. The clip is encoded once more with the settings of the channel, like everything
-else, because the stream must never change its format. `between = "episodes"` plays it before every episode,
-`enabled = false` never. If the file is missing or damaged, the channel carries on without it.
+The changes are clean cuts. Only one of the two is ever encoded at a time, so pictures and sound cannot
+overlap, and there is no gap between them.
+
+To use your own, replace the file or set `file` under `[ident]`; it may have another length. 1920x1080 at 25 pictures per
+second needs no conversion of size or speed. The clip is encoded once more with the settings of the channel, like everything
+else, because the stream must never change its format. `between = "shows"` plays it only when another show
+begins, `enabled = false` never. If the file is missing or damaged, the channel carries on without it.
 
 ## Settings
 
 **On the web page**, under *Channel settings*: which shows are on the channel, their order, how many
 episodes in a row, the logo, and the announcement of the next episode. Changes apply at once, for
 everybody, without a restart. The show on air always finishes its episode.
+
+**Reset progress**, beside each show, makes it start again from its first episode (season 1, episode 1), after a
+question to confirm it. The episode on air ends first. The other shows keep their place, and the change is saved at once.
 
 New shows join the guide at its end, up to two days later. *Rebuild the guide* plans everything after
 the current block again, so that they come sooner.
@@ -347,11 +392,13 @@ The ones you are most likely to want:
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
 | `[video] adapt` | `true` | Lower the quality if the computer cannot keep up |
 | `[banner] enabled`, `text` | `true`, `"Up next"` | The announcement, the next show and episode, beside the logo |
-| `[banner] every_minutes`, `seconds` | `15`, `10` | Minutes from the beginning of an episode until it appears (in long ones again at 30, 45...), and seconds it stays |
-| `[banner] before_end` | `0` | Also this many seconds before the end of every episode (`0` = not then) |
-| `[ident] enabled`, `between` | `true`, `"shows"` | The clip between shows, or before every episode (`"episodes"`) |
+| `[banner] before_end` | `900` | Seconds before the end of the episode when it appears; in an episode shorter than that, one minute after the beginning. `0` = not then |
+| `[banner] seconds`, `fade_seconds` | `10`, `2` | How long it stays, and how long it takes to appear and to vanish |
+| `[banner] every_minutes` | `0` | Also every so many minutes from the beginning of an episode (`0` = not) |
+| `[ident] enabled`, `between` | `true`, `"episodes"` | The clip after every episode, or only when another show begins (`"shows"`) |
 | `[guide] channel`, `hours` | `true`, `6` | The channel that shows the programme on the screen, and how far ahead (1 to 24 hours) |
 | `[video] encoder` | `"auto"` | Or `nvenc`, `qsv`, `vaapi`, `amf`, `v4l2m2m` (Raspberry Pi 4), `cpu` |
+| `[video] x264_preset` | `"auto"` | Speed or quality when the processor encodes; `"auto"` depends on the computer |
 | `[audio] languages`, `[subtitles] languages` | `["ron", "eng"]` | The tracks, in order |
 | `[subtitles] default` | `"none"` | Subtitles that are on from the start, e.g. `"eng"` |
 
@@ -379,7 +426,7 @@ The Windows network must be marked as *Private*. Do not create any rule in the r
 | --- | --- |
 | *FFmpeg was not found* | Install it, open a new window, or set the paths under `[ffmpeg]`. |
 | The player cannot connect | Try `http://SERVER-ADDRESS:8383/` in a browser on that device. If it does not open, it is the firewall, or the device is on a guest Wi-Fi. Do not use `localhost` on another device. |
-| Port already in use | Change `port` under `[server]`, and the link in the player. |
+| Port already in use | ComedyLocal may already run as a service: `./start.sh status`. Otherwise change `port` under `[server]`, and the link in the player. |
 | The channel stutters | See *Station* on the web page. If the picture was lowered, the computer is too slow: try hardware encoding (`Video encoder:` in the log). If not, it is probably the network: on Wi-Fi, lower `bitrate_kbps`. |
 | Hardware encoding is not chosen | The log says why each encoder was rejected. On Linux check the driver and the `render` group (`video` on a Raspberry Pi). |
 | A show is missing | Look at *Station* on the web page for episodes that cannot be played, and at *Channel settings* for shows that are switched off. New files enter the guide at its end; press *Rebuild the guide* to see them sooner. |
@@ -462,7 +509,8 @@ The tests make their own clips with FFmpeg:
 
 Tested on Ubuntu with Python 3.14 and FFmpeg 8.0, with x264 and with VAAPI on an AMD card, and the
 web page in Chromium. VLC 3.0.23 on Linux plays both channels and reads the guide in the stream.
-**Not tested yet:** Windows, NVENC, Quick Sync, AMF, Raspberry Pi, Kodi, TiviMate and real
+The service was checked with systemd's own checker and `start.sh` with stand-ins for the system commands.
+**Not tested yet:** Windows, NVENC, Quick Sync, AMF, real Raspberry Pi 4 and 5, Kodi, TiviMate and real
 televisions. Reports are welcome.
 
 ## Alternatives

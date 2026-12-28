@@ -15,7 +15,7 @@ from . import languages
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 ENCODERS = ("auto", "nvenc", "qsv", "vaapi", "amf", "v4l2m2m", "cpu")
 X264_PRESETS = (
-    "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
+    "auto", "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
 )
 
 
@@ -61,9 +61,10 @@ class LogoConfig:
     enabled: bool = True
     file: str = "assets/logo.png"
     corner: str = "top-left"
-    size_percent: float = 8.0
-    opacity: float = 0.35
-    margin: int = 48
+    size_percent: float = 10.3
+    opacity: float = 0.84
+    margin: int = 60                 # from the top or the bottom
+    margin_side: int = 96            # from the left or the right
 
 
 @dataclass
@@ -71,15 +72,16 @@ class BannerConfig:
     enabled: bool = True
     text: str = "Up next"
     seconds: float = 10
-    every_minutes: float = 15
-    before_end: float = 0
+    fade_seconds: float = 2
+    before_end: float = 900
+    every_minutes: float = 0
 
 
 @dataclass
 class IdentConfig:
     enabled: bool = True
     file: str = "assets/ident.mp4"
-    between: str = "shows"
+    between: str = "episodes"
 
 
 @dataclass
@@ -96,7 +98,7 @@ class VideoConfig:
     fps: int = 25
     bitrate_kbps: int = 5000
     encoder: str = "auto"
-    x264_preset: str = "veryfast"
+    x264_preset: str = "auto"
     adapt: bool = True
 
 
@@ -214,6 +216,9 @@ def from_dict(data: dict[str, Any], base_dir: Path) -> Config:
     config = Config(base_dir=base_dir)
     if isinstance(data.get("library"), dict):
         data = {**data, "library": _media_dirs(data["library"])}
+    logo = data.get("logo")
+    if isinstance(logo, dict) and "margin" in logo:      # the only one there was, for both directions
+        data = {**data, "logo": {"margin_side": logo["margin"], **logo}}
     for section_name, content in data.items():
         if section_name not in SECTIONS:
             errors.append(f"[{section_name}]: unknown section (known: {', '.join(SECTIONS)})")
@@ -293,12 +298,14 @@ def validate(config: Config, errors: list[str]) -> None:
     one_of("[logo] corner", config.logo.corner, CORNERS)
     between("[logo] size_percent", config.logo.size_percent, 1, 50)
     between("[logo] opacity", config.logo.opacity, 0, 1)
-    between("[logo] margin", config.logo.margin, 0, 500)
-    integer("[logo] margin", config.logo.margin)
+    for name in ("margin", "margin_side"):
+        between(f"[logo] {name}", getattr(config.logo, name), 0, 500)
+        integer(f"[logo] {name}", getattr(config.logo, name))
 
     if len(config.banner.text) > 40:
         errors.append("[banner] text: use at most 40 characters")
     between("[banner] seconds", config.banner.seconds, 3, 60)
+    between("[banner] fade_seconds", config.banner.fade_seconds, 0, 5)
     if config.banner.every_minutes:                       # 0 = not by the clock
         between("[banner] every_minutes", config.banner.every_minutes, 1, 1440)
     if config.banner.before_end:                          # 0 = not at the end

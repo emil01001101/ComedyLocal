@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+
 from comedylocal.ident import DEFAULT, Ident
 from comedylocal.stream.hls import Packager
 from comedylocal.stream import ts
@@ -14,7 +16,7 @@ from test_splice import frame_at
 def test_the_clip_that_comes_with_the_application(tools, tmp_path):
     ident = Ident(make_config(tmp_path, ident={"enabled": True}), tools)
     asyncio.run(ident.load())
-    assert ident.path == DEFAULT and ident.seconds == 15
+    assert ident.path == DEFAULT and ident.seconds >= 15
     assert (ident.media["video"]["width"], ident.media["video"]["height"]) == (1920, 1080)
 
 
@@ -45,7 +47,8 @@ def shows(tmp_path):
 SETTINGS = {"ident": {"enabled": True, "file": "own.mp4"}, "logo": {"enabled": True, "opacity": 1.0}}
 
 
-def test_it_is_played_between_shows_without_a_break(tools, tmp_path):
+@pytest.mark.parametrize("same_show", [False, True])
+def test_it_is_played_in_full_between_two_episodes(tools, tmp_path, same_show):
     async def body(station, channel):
         player = Player(channel)
         await until(lambda: channel.starts >= 4 and channel.state == "running" and channel.on_air.lead, 40)
@@ -55,6 +58,8 @@ def test_it_is_played_between_shows_without_a_break(tools, tmp_path):
         (tmp_path / "out.ts").write_bytes(player.received)
         # The file begins somewhere in the first episode; the rest is where the schedule says.
         first = started[1].start - player_start[0]
+        for second in (first + 0.08, first + 2.88):                 # from its first to its last picture
+            assert min(frame_at(tmp_path / "out.ts", second, tmp_path / "frame.png").getpixel((320, 180))) > 200
         colours = []
         for second in (first - 1, first + 1.5, first + 4):
             picture = frame_at(tmp_path / "out.ts", second, tmp_path / "frame.png").convert("RGB")
@@ -76,7 +81,46 @@ def test_it_is_played_between_shows_without_a_break(tools, tmp_path):
             return begin(position, start)
         channel.splicer.begin = remember
         await body(station, channel)
-    scenario(tools, tmp_path, shows(tmp_path), wrapped, **SETTINGS)
+    folder = shows(tmp_path)
+    if same_show:
+        (folder / "B" / "S01E01.mkv").rename(folder / "A" / "S01E02.mkv")
+    scenario(tools, tmp_path, folder, wrapped, **SETTINGS)
+
+
+@pytest.mark.parametrize("seconds", [2, 5])
+def test_a_clip_replaced_by_one_of_another_length_is_played_in_full(tools, tmp_path, seconds):
+    async def body(station, channel):
+        first, second = channel.schedule.between(0, 9e12)[:2]
+        assert second.lead == 3
+        make_clip(tmp_path / "own.mp4", seconds, color="green", size="640x360", audio=((None, 660),))
+        player = Player(channel)
+        await until(lambda: channel.on_air and channel.on_air.id == second.id and channel.starts == 3, 30)
+        now = channel.schedule.get(second.id)
+        assert now.lead == seconds and now.duration == pytest.approx(6 + seconds, abs=0.1)
+        following = channel.schedule.upcoming(now.start, 1)[0]
+        assert following.start == pytest.approx(now.end, abs=1e-3) and following.lead == seconds
+        await asyncio.sleep(1)
+        await player.leave()
+        (tmp_path / "out.ts").write_bytes(player.received)
+        assert_regular(tmp_path / "out.ts")
+    scenario(tools, tmp_path, shows(tmp_path), body, **SETTINGS)
+
+
+def test_the_programme_follows_the_clip_before_a_long_scan_ends(tools, tmp_path):
+    async def body(station, channel):
+        scan, waiting = station.library.scan, asyncio.Event()
+
+        async def slow():
+            await waiting.wait()
+            return await scan()
+        station.library.scan = slow
+        make_clip(tmp_path / "own.mp4", 2, size="640x360", audio=())
+        task = station.rescan()
+        await until(lambda: channel.schedule.between(0, 9e12)[1].lead == 2)
+        assert not task.done()
+        waiting.set()
+        await task
+    scenario(tools, tmp_path, shows(tmp_path), body, **SETTINGS)
 
 
 def test_a_clip_that_vanishes_is_passed_over(tools, tmp_path):

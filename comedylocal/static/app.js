@@ -189,6 +189,7 @@ async function keepRestFresh() {
 
 // --- settings ---
 
+let resetting = null; // the show that the dialog asks about
 let edited = false; // by the user and not saved yet: then the server's values must not replace them
 const sameName = (name) => name.normalize("NFC").trim().toLowerCase(); // as the server compares them
 let absent = { exclude: [], manual_order: [] }; // chosen earlier, for shows that are not in the library now
@@ -247,7 +248,16 @@ function showRow(show) {
     });
     return button;
   });
-  row.append(label, ...buttons);
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.textContent = "Reset progress";
+  reset.setAttribute("aria-label", `Reset progress: ${show.title}`);
+  reset.addEventListener("click", () => {
+    resetting = show;
+    $("reset-show").textContent = show.title;
+    $("reset").showModal();
+  });
+  row.append(label, ...buttons, reset);
   return row;
 }
 
@@ -337,6 +347,19 @@ $("copy").addEventListener("click", async () => {
   say("copied", copied ? "Copied" : "Copying failed; select the link instead");
 });
 
+async function resetShow(show) {
+  try {
+    const response = await fetch("/api/reset-show", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ show: show.name }),
+    });
+    if (!response.ok) throw new Error(response.status);
+    say("reset-answer", (await response.json()).message);
+    await refresh();
+    await refreshRest();
+  } catch {
+    say("reset-answer", `The progress of ${show.title} was not reset`);
+  }
+}
 async function act(path) {
   try {
     const response = await fetch(path, { method: "POST" });
@@ -349,6 +372,11 @@ async function act(path) {
   }
 }
 
+$("reset").addEventListener("close", () => {
+  const { returnValue } = $("reset");
+  $("reset").returnValue = ""; // Escape leaves the previous answer in place
+  if (returnValue === "reset") resetShow(resetting);
+});
 $("next").addEventListener("click", () => act("/api/next"));
 $("rescan").addEventListener("click", () => act("/api/rescan"));
 $("replan").addEventListener("click", () => act("/api/replan"));

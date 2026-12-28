@@ -6,9 +6,10 @@ import asyncio
 import logging
 import time
 
+from . import hardware
 from .config import Config
 from .db import Database
-from .ffmpeg import Encoder, Tools, choose_encoder, discover
+from .ffmpeg import Encoder, Tools, choose_encoder, discover, check_hevc_decoder
 from .guide_channel import GuideChannel
 from .journal import Journal
 from .library import Library, ScanResult
@@ -52,6 +53,9 @@ class Station:
         """Find FFmpeg and an encoder that really works."""
         tools = await discover(config)
         log.info("FFmpeg %s", tools.version)
+        if hardware.raspberry_pi():
+            log.info("%s: using settings that suit it", hardware.model())
+            tools.hevc_hardware = await check_hevc_decoder(tools)
         return tools, await choose_encoder(tools, config.video)
 
     @classmethod
@@ -81,7 +85,10 @@ class Station:
         before = self.library.last_result
         try:
             for channel in self.channels.values():
+                known = channel.schedule.ident_seconds
                 await channel.load_ident()
+                if channel.schedule.ident_seconds != known:
+                    channel.refresh()                # already now: a scan can take many minutes
             result = await self.library.scan()
             if before and result.total != before.total:
                 difference = result.total - before.total

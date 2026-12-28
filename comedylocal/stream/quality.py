@@ -23,9 +23,9 @@ def levels(config: Config, encoder: Encoder) -> list[tuple[Config, Encoder]]:
     result = [(config, encoder)]
     if not config.video.adapt:
         return result
-    if encoder.kind == "cpu" and config.video.x264_preset != "ultrafast":
-        options = list(encoder.options)
-        options[options.index("-preset") + 1] = "ultrafast"
+    options = list(encoder.options)
+    if encoder.kind == "cpu" and options[preset := options.index("-preset") + 1] != "ultrafast":
+        options[preset] = "ultrafast"
         encoder = replace(encoder, options=options)
         result.append((config, encoder))
     for factor in (2 / 3, 1 / 2):
