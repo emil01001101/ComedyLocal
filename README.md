@@ -86,6 +86,9 @@ Series/
     └── 1x02.mp4
 ```
 
+Seasons that lie side by side, each in a folder such as `Example.Show.S01.1080p.WEB-GRP` and
+`Example.Show.S02.1080p.WEB-GRP`, are recognised as one show, *Example Show*.
+
 - Video: `mkv`, `mp4`, `avi`, `mov`, `m4v`, `ts`, `webm`.
 - Order: `S01E01`, `1x01`, `Season 1/Episode 01`; otherwise natural order (2 before 10).
 - Samples, trailers and extras are ignored. Season 00 is left out unless you turn it on.

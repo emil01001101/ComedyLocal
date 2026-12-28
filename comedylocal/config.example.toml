@@ -5,6 +5,7 @@
 [library]
 # The folders with your shows: one or more, on any disk or network share. Every direct
 # subfolder is one show; the seasons of a show may be spread over several of the folders.
+# Seasons side by side, such as Example.Show.S01.1080p and Example.Show.S02.1080p, are one show too.
 # The folder of a single show, with its seasons or episodes, can be listed as well.
 # Write each folder in single quotes, with a comma after it:
 #   media_dirs = [
@@ -55,7 +56,7 @@ file = "assets/logo.png"
 # "top-left", "top-right", "bottom-right" or "bottom-left"
 corner = "top-left"
 # Logo width, as a percentage of the picture width.
-size_percent = 10.3
+size_percent = 7.7
 # 0.0 (invisible) - 1.0 (solid)
 opacity = 0.84
 # Distance from the picture edges, in pixels: from the top or the bottom...

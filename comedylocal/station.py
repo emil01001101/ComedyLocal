@@ -99,7 +99,7 @@ class Station:
                     f"{away} of the {folders} media folders missing or empty" if away
                     else "All the media folders are available", warning=away > 0)
             for channel in self.channels.values():
-                if self._new_folders(channel, result) or result.returned:
+                if self._new_folders(channel, result) or result.returned or result.regrouped:
                     channel.replan()                 # on air after the present block, not in two days
                 else:
                     channel.refresh()

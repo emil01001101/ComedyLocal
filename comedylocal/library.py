@@ -43,6 +43,7 @@ class ScanResult:
     broken: int = 0
     missing: int = 0
     returned: int = 0
+    regrouped: int = 0                 # known episodes that now belong to another show or season
     series: int = 0
     away: list[Path] = field(default_factory=list)         # folders that are missing or empty
     finished_at: float = field(default_factory=time.time)
@@ -344,6 +345,11 @@ class Library:
             result.total = sum(row["status"] == "ok" for row in known.values())
             return result
 
+        # Also the folders of a disk that is away now: a show keeps its name without them.
+        show_of = naming.join_seasons(PurePosixPath(path).parts[0] for path in (*known, *(f.relative for f in found)))
+        for item in found:
+            item.series = show_of[PurePosixPath(item.relative).parts[0]]
+
         limit = asyncio.Semaphore(PROBE_CONCURRENCY)
 
         async def examine(item: Found) -> None:
@@ -386,6 +392,16 @@ class Library:
             or _outdated(known[item.relative])
         ]
         await asyncio.gather(*(examine(item) for item in changed))
+
+        with self.db.transaction():
+            for item in found:                       # the same file, but understood better than before
+                name, row = item.name, known.get(item.relative)
+                now = (item.series, name.season, name.episode, name.title, json.dumps(name.sort_key))
+                if row and now != tuple(row[key] for key in ("series", "season", "episode", "title", "sort_key")):
+                    self.db.execute(
+                        "UPDATE episodes SET series=?, season=?, episode=?, title=?, sort_key=? WHERE path=?",
+                        *now, item.relative)
+                    result.regrouped += 1
 
         present = {item.relative for item in found}
         for path, row in known.items():

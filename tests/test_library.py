@@ -29,6 +29,10 @@ from conftest import make_clip, make_config, srt
     ("Show/Sezonul 3/Episodul 7.avi", 3, 7, "Episode 7"),
     ("Show/Show 1920x1080 clip.mkv", None, None, "Show 1920x1080 clip"),
     ("Show/Specials/Reunion.mkv", 0, None, "Reunion"),
+    ("Demo.Show.S03.1080p.WEB/Episode 05.mkv", 3, 5, "Episode 5"),
+    ("Show/Demo.Show.S04.1080p.WEB/05.mkv", 4, None, "05"),
+    ("Demo Show S01-09 WEB/Episode 05.mkv", 1, 5, "Episode 5"),
+    ("Demo Show S01-09 WEB/Season 2/Episode 05.mkv", 2, 5, "Episode 5"),
 ])
 def test_episode_names(path, season, episode, title):
     parsed = naming.parse_episode(PurePosixPath(path))
@@ -234,3 +238,33 @@ def test_the_folder_of_one_show_can_be_listed(tmp_path, tools):
         "Sample Show/Sample Show.S01.WEB/Sample Show.S01E01.mkv"]
     result, paths, shows = scan(old, more)                   # its parent instead: nothing is new
     assert result.probed == 1 and shows == {"Example Show", "Sample Show", "Not listed"}
+
+
+def test_seasons_side_by_side_are_one_show():
+    seasons = [f"The.Demo.S{n:02}.1080p.WEB.H264-GRP" for n in range(1, 11)]
+    others = ["The Demo Hour", "Example Show (1994)", "Example Show (2020)", "XYZ", "Sample S01-09 WEB", "Season 1", "S02"]
+    shows = naming.join_seasons(seasons + others)
+    assert {shows[name] for name in seasons} == {seasons[0]}
+    assert all(shows[name] == name for name in others)
+    assert naming.join_seasons([*seasons, "The Demo"])[seasons[4]] == "The Demo"
+    remakes = naming.join_seasons(["Demo (1994) S01", "Demo (2020) S01", "Demo (2020) Season 2"])
+    assert remakes["Demo (1994) S01"] != remakes["Demo (2020) S01"] == remakes["Demo (2020) Season 2"]
+
+
+def test_a_library_of_an_earlier_version_gets_its_seasons_joined(tmp_path, tools):
+    media, db = tmp_path / "media", Database(":memory:")
+    for season in (1, 2, 3):
+        make_clip(media / f"The.Demo.S{season:02}.1080p-GRP/Episode 01.mkv", 1.5)
+    make_clip(media / "Other/Other.S01E01.mkv", 1.5)
+    library = Library(make_config(tmp_path, library={"media_dirs": [str(media)]}), db, tools)
+    assert asyncio.run(library.scan()).series == 2
+    db.execute("UPDATE episodes SET series=substr(path, 1, instr(path, '/') - 1), season=1")   # as it was
+    result = asyncio.run(library.scan())
+    assert (result.series, result.regrouped, result.probed) == (2, 2, 0)
+
+    (media / "The.Demo.S01.1080p-GRP").rename(tmp_path / "away")            # the show keeps its name
+    result = asyncio.run(library.scan())
+    assert (result.series, result.regrouped, result.missing) == (2, 0, 1)
+    rows = db.query("SELECT series, season FROM episodes WHERE status='ok' ORDER BY path")
+    assert [tuple(row) for row in rows] == [
+        ("Other", 1), ("The.Demo.S01.1080p-GRP", 2), ("The.Demo.S01.1080p-GRP", 3)]

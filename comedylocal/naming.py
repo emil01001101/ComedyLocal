@@ -6,6 +6,7 @@ import functools
 import os
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -32,7 +33,8 @@ _SXXEYY = re.compile(r"(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)", re.I)
 _NXNN = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![0-9a-z])", re.I)
 _EPISODE = re.compile(r"(?<![a-z])(?:episode|episod|episodul|ep|e)[ ._-]*(\d{1,4})(?!\d)", re.I)
 _SEASON_FOLDER = re.compile(r"^(?:season|sezon|sezonul|series|s)[ ._-]*(\d{1,3})(?!\d)", re.I)
-_SEASON_IN_NAME = re.compile(r"(?<![a-z0-9])(?:s|season[ ._-]*|sezon(?:ul)?[ ._-]*)\d{1,2}(?!\d)", re.I)
+_SEASON_IN_NAME = re.compile(r"(?<![a-z0-9])(?:s|seasons?[ ._-]*|sezon(?:ul|ele)?[ ._-]*)(\d{1,2})(?!\d)", re.I)
+_MORE_SEASONS = re.compile(r"[ ._]*-[ ._]*(?:s|season[ ._-]*)?\d{1,2}(?!\d)", re.I)      # "S01-09"
 _SPECIALS_FOLDER = re.compile(r"^specials?$", re.I)
 # "S01E01E02", "S01E01-02", but not the title in "S03E07 99 Problems".
 _MULTI_EPISODE = re.compile(r"^(?:(?:[ ._-]*e|-)\d{2,3}(?!\d))*", re.I)
@@ -99,21 +101,39 @@ def show_title(folder: str) -> str:
     return text or folder.strip()
 
 
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", show_key(text)))
+
+
+def join_seasons(folders: Iterable[str]) -> dict[str, str]:
+    """Which show every folder belongs to. 'Example.Show.S01.1080p' and 'Example.Show.S02.720p', side by
+    side, are one show, also with 'Example Show'. It is known by the first of its folders, so
+    another season changes neither its name nor its place."""
+    groups: dict[str, list[tuple[bool, list, str]]] = {}
+    for folder in set(folders):
+        match = _SEASON_IN_NAME.search(folder)
+        name = _words(folder[:match.start()]) if match else ""
+        groups.setdefault(name or _words(folder) or folder, []).append((bool(name), natural_key(folder), folder))
+    result = {}
+    for group in groups.values():
+        first = min(group)[2]
+        seasons = any(of_season for of_season, _, _ in group)
+        result.update((folder, first if seasons else folder) for _, _, folder in group)
+    return result
+
+
 def is_show_folder(name: str, subfolders: list[str], files: list[str]) -> bool:
     """Is this the folder of one show, rather than a folder of shows? It is if what it holds is
     mostly seasons: 'Season 1', or 'Example.Show.S01.1080p' inside 'Example Show'; or only episodes."""
-    def words(text: str) -> str:
-        return " ".join(re.findall(r"[^\W_]+", show_key(text)))
-
     seasons = others = 0
     for folder in subfolders:
         plain = folder.strip()
         if is_extra_folder(plain) or plain.casefold() in SUBTITLE_FOLDERS:
             continue
         match = _SEASON_IN_NAME.search(plain)
-        prefix = words(plain[:match.start()]) if match else ""
+        prefix = _words(plain[:match.start()]) if match else ""
         if (_SEASON_FOLDER.match(plain) or _SPECIALS_FOLDER.match(plain)
-                or prefix and f"{words(name)} ".startswith(f"{prefix} ")):
+                or prefix and f"{_words(name)} ".startswith(f"{prefix} ")):
             seasons += 1
         else:
             others += 1
@@ -148,10 +168,13 @@ def parse_episode(relative: PurePosixPath) -> EpisodeName:
     """Parse a path relative to the media folder (first part = the show)."""
     stem = relative.stem
     folder_season = None
-    for folder in relative.parts[1:-1]:
-        if match := _SEASON_FOLDER.match(folder.strip()):
+    for depth, folder in enumerate(relative.parts[:-1]):
+        if depth and (match := _SEASON_FOLDER.match(folder.strip())):
             folder_season = int(match[1])
-        elif _SPECIALS_FOLDER.match(folder.strip()):
+        elif ((match := _SEASON_IN_NAME.search(folder)) and _words(folder[:match.start()])
+                and not _MORE_SEASONS.match(folder, match.end())):
+            folder_season = int(match[1])                               # "Example.Show.S02.1080p"
+        elif depth and _SPECIALS_FOLDER.match(folder.strip()):
             folder_season = 0
 
     season, episode, rest = folder_season, None, None

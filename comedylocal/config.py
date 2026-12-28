@@ -61,7 +61,7 @@ class LogoConfig:
     enabled: bool = True
     file: str = "assets/logo.png"
     corner: str = "top-left"
-    size_percent: float = 10.3
+    size_percent: float = 7.7
     opacity: float = 0.84
     margin: int = 60                 # from the top or the bottom
     margin_side: int = 96            # from the left or the right
