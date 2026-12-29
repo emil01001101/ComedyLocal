@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import socket
+import time
 from contextlib import aclosing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,7 +21,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from . import __version__, enigma2, guide, languages, naming
-from .config import ConfigError
+from .config import MINUTES_A_DAY, ConfigError
 from .schedule import Item, number_text, real_title
 from .station import Station
 from .stream.channel import Channel
@@ -298,7 +299,7 @@ def create_app(station: Station) -> FastAPI:
     @app.api_route("/api/guide", methods=READ)
     def whole_guide(channel: str | None = None) -> Response:
         selected = chosen(channel)
-        items = selected.schedule.between(selected.present(), float("inf"))
+        items = selected.schedule.between(selected.present(), selected.guide_until())
         return JSONResponse({"programme": [describe(selected, i) for i in items]}, headers=NO_CACHE)
 
     @app.api_route("/api/health", methods=READ)
@@ -315,7 +316,8 @@ def create_app(station: Station) -> FastAPI:
     @app.api_route("/api/settings", methods=READ)
     def settings(channel: str | None = None) -> Response:
         return JSONResponse(
-            {"shows": chosen(channel).schedule.shows(), "settings": station.settings.current()}, headers=NO_CACHE)
+            {"shows": chosen(channel).schedule.shows(), "settings": station.settings.current(),
+             "clock": time.strftime("%H:%M")}, headers=NO_CACHE)
 
     async def sent_json(request: Request) -> object:
         body = bytearray()
@@ -334,13 +336,16 @@ def create_app(station: Station) -> FastAPI:
         changes = await sent_json(request)
         selected = chosen(None)
         try:
-            excluded = {naming.show_key(name) for name in changes["library"]["exclude"]}
-        except (KeyError, TypeError):
-            excluded = set()                             # not given, or refused below
-        shows = selected.schedule.shows()
-        if shows and all(naming.show_key(show["name"]) in excluded for show in shows):
-            raise HTTPException(422, "At least one show must stay on the channel")
-        try:
+            planned = station.settings.preview(changes)
+            excluded = {naming.show_key(name) for name in planned.library.exclude}
+            shows = {naming.show_key(show["name"]) for show in selected.schedule.shows()}
+            if shows and shows <= excluded:
+                raise HTTPException(422, "At least one show must stay on the channel")
+            slots = planned.prime_time.slots()
+            prime = {naming.show_key(name) for slot in slots for name in slot.shows}
+            all_day = all(any(slot.covers(minute) for slot in slots) for minute in range(MINUTES_A_DAY))
+            if shows and slots and shows - excluded <= prime and not all_day:
+                raise HTTPException(422, "At least one show must stay out of prime time, for the rest of the day")
             station.change_settings(changes)
         except ConfigError as exc:
             raise HTTPException(422, str(exc)) from None

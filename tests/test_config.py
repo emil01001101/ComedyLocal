@@ -104,3 +104,29 @@ def test_nonsense_is_an_error_not_a_crash(tmp_path, content):
     file.write_text(content, encoding="utf-8")
     with pytest.raises(config.ConfigError):
         config.load(file, str(tmp_path))
+
+
+@pytest.mark.parametrize("text, hours", [
+    ("19:00-22:00", (1140, 1320)), ("8 - 10", (480, 600)), ("22:30–01:00", (1350, 60)), ("21-24:00", (1260, 0)),
+    ("19:00", None), ("19:60-20:00", None), ("24:00-01:00", None), ("20-25", None), ("20-20", None), ("evening", None),
+])
+def test_hours_of_prime_time(text, hours):
+    assert config.parse_hours(text) == hours
+
+
+def test_prime_times_are_checked(tmp_path):
+    good = make_config(tmp_path, prime_time={"hours_1": "8-10", "shows_1": ["A"], "hours_3": "22-1", "shows_3": ["B"]})
+    assert good.prime_time.hours_1 == "08:00-10:00" and [slot.key for slot in good.prime_time.slots()] == ["1", "3"]
+    for prime, expected in (
+        ({"hours_1": "19-22"}, "shows_1: choose at least one show"),
+        ({"hours_2": "late", "shows_2": ["A"]}, "hours_2: write the hours as"),
+        ({"hours_1": "22-2", "shows_1": ["A"], "hours_2": "1-3", "shows_2": ["B"]}, "hours_2: overlaps with prime time 1"),
+        ({"hours_1": "19-22", "shows_1": ["A"], "hours_3": "18-23", "shows_3": ["B"]}, "hours_3: overlaps"),
+    ):
+        with pytest.raises(config.ConfigError, match=expected):
+            make_config(tmp_path, prime_time=prime)
+    make_config(tmp_path, prime_time={"hours_1": "19-22", "shows_1": ["A"], "hours_2": "22-23", "shows_2": ["A"]})
+
+
+def test_never_more_than_a_day_ahead(tmp_path):
+    assert make_config(tmp_path, schedule={"hours_ahead": 48}).schedule.hours_ahead == 24    # older settings

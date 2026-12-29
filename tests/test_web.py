@@ -101,7 +101,7 @@ def test_playlist_guide_and_head_do_not_start_ffmpeg(tools, tmp_path, shows):
             times = [(datetime.strptime(p.get("start"), "%Y%m%d%H%M%S %z").timestamp(),
                       datetime.strptime(p.get("stop"), "%Y%m%d%H%M%S %z").timestamp()) for p in programmes]
             assert all(a[1] == b[0] for a, b in zip(times, times[1:]))       # no gaps or overlaps
-            assert times[-1][1] > time.time() + 47 * 3600
+            assert 23 * 3600 < times[-1][1] - time.time() < 25 * 3600        # a day, not more
             current = next(p for p, (a, b) in zip(programmes, times) if a <= time.time() < b)
             assert current.find("title").text == "Țara & Râsul | S01E01 – Ăla & 'ăsta'"
             assert re.fullmatch(r"0\.[012]\.", current.find("episode-num[@system='xmltv_ns']").text)

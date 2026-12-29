@@ -100,7 +100,7 @@ class Station:
                     else "All the media folders are available", warning=away > 0)
             for channel in self.channels.values():
                 if self._new_folders(channel, result) or result.returned or result.regrouped:
-                    channel.replan()                 # on air after the present block, not in two days
+                    channel.replan()                 # on air after the present block, not in a day
                 else:
                     channel.refresh()
         except OSError as exc:

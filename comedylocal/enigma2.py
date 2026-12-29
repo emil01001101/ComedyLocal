@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
+from .config import MAX_HOURS_AHEAD
 from .guide_channel import GuideChannel
 from .stream import ts
 from .stream.live import Live
@@ -49,10 +50,10 @@ def _events(channel: Live) -> list[tuple[int, int, str, str, str]]:
     """Start, seconds, title, short text, details."""
     if isinstance(channel, GuideChannel):
         hour = int(channel.clock() // 3600)
-        return [(start * 3600, 3600, channel.name, "", "") for start in range(hour, hour + 48)]
-    present, delay = channel.present(), channel.delay()
+        return [(start * 3600, 3600, channel.name, "", "") for start in range(hour, hour + MAX_HOURS_AHEAD)]
+    delay = channel.delay()
     events = []
-    for item in channel.schedule.between(present, float("inf")):
+    for item in channel.schedule.between(channel.present(), channel.guide_until()):
         start, end = round(item.start + delay), round(item.end + delay)
         events.append((start, end - start, item.episode.line, "", ""))
     return events

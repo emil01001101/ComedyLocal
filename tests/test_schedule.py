@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -53,8 +54,8 @@ def test_blocks_of_four_with_rotation(tmp_path):
 def test_items_are_contiguous(tmp_path):
     schedule, _ = make(tmp_path, {"A": 3, "B": 9})
     schedule.prepare(T0)
-    items = schedule.between(T0, T0 + 48 * HOUR)
-    assert items[0].start == T0 and items[-1].end >= T0 + 48 * HOUR
+    items = schedule.between(T0, T0 + 24 * HOUR)
+    assert items[0].start == T0 and items[-1].end >= T0 + 24 * HOUR
     for previous, following in zip(items, items[1:]):
         assert following.start == pytest.approx(previous.end, abs=1e-4)
 
@@ -116,7 +117,7 @@ def test_a_show_that_was_away_for_a_moment_loses_nothing(tmp_path):
     db.execute("UPDATE episodes SET status='missing' WHERE series='B'")
     schedule.refresh(T0 + 60)
     assert codes(schedule.between(T0, T0 + 2 * HOUR)) == "A1 A2 A3 A4 A5 A6"
-    assert schedule.at(T0 + 40 * HOUR) is not None
+    assert schedule.at(T0 + 20 * HOUR) is not None
     db.execute("UPDATE episodes SET status='ok'")
     schedule.replan(T0 + 120)
     assert codes(schedule.between(T0, T0 + 4 * HOUR)) == "A1 A2 A3 A4 B1 B2 B3 B4 A5 A6 A7 A8"
@@ -125,15 +126,15 @@ def test_a_show_that_was_away_for_a_moment_loses_nothing(tmp_path):
 def test_the_guide_before_a_vanished_file_stays(tmp_path):
     schedule, db = make(tmp_path, {"A": 9, "B": 9}, order="random")
     schedule.prepare(T0)
-    before = schedule.between(T0, T0 + 48 * HOUR)
+    before = schedule.between(T0, T0 + 24 * HOUR)
     gone = before[10]
     first = next(i for i, item in enumerate(before) if item.episode.id == gone.episode.id)
     db.execute("UPDATE episodes SET status='missing' WHERE id=?", gone.episode.id)
     schedule.refresh(T0 + 60)
-    after = schedule.between(T0, T0 + 48 * HOUR)
+    after = schedule.between(T0, T0 + 24 * HOUR)
     assert codes(after[:first]) == codes(before[:first])
     assert gone.episode.id not in {item.episode.id for item in after}
-    assert after[-1].end >= T0 + 48 * HOUR
+    assert after[-1].end >= T0 + 24 * HOUR
 
 
 def test_names_of_shows_are_compared_loosely(tmp_path):
@@ -344,3 +345,153 @@ def test_a_database_from_before_the_ident(tmp_path):
         db = Database(path)
         assert db.one("SELECT lead FROM schedule")["lead"] == 0
         db.close()
+
+
+# --- prime time ---
+
+MIDNIGHT = time.mktime((2027, 1, 15, 0, 0, 0, 0, 0, -1))      # by this computer's clock
+
+
+def with_prime(tmp_path, shows, prime, db=None, **options):
+    schedule, db = make(tmp_path, shows, db, **options)
+    schedule.config = make_config(tmp_path, schedule=options, prime_time=prime)
+    return schedule, db
+
+
+def by_hour(schedule, begin, end):
+    return codes(i for i in schedule.between(MIDNIGHT + begin * HOUR, MIDNIGHT + end * HOUR)
+                 if i.start >= MIDNIGHT + begin * HOUR - 0.01)
+
+
+EVENING = {"hours_1": "19:00-22:00", "shows_1": ["p"]}         # the names are compared loosely
+
+
+def test_a_prime_time_show_is_aired_then_and_only_then(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 9, "B": 90, "P": 90}, EVENING)
+    schedule.prepare(MIDNIGHT + 17 * HOUR)
+    assert by_hour(schedule, 17, 19) == "A1 A2 A3 A4 B1 B2"
+    assert by_hour(schedule, 19, 22) == "P1 P2 P3 P4 P5 P6 P7 P8 P9"
+    assert by_hour(schedule, 22, 24) == "B3 B4 A5 A6 A7 A8"             # as if nothing had been between
+    rest = schedule.between(MIDNIGHT + 22 * HOUR, MIDNIGHT + 40 * HOUR)
+    assert "P" not in codes(rest)
+    schedule.refresh(MIDNIGHT + 30 * HOUR)
+    assert by_hour(schedule, 43, 46) == "P10 P11 P12 P13 P14 P15 P16 P17 P18"
+
+
+def test_episodes_are_not_cut_for_prime_time(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90}, EVENING)
+    schedule.prepare(MIDNIGHT + 17 * HOUR + 600)
+    prime = [i for i in schedule.between(MIDNIGHT, MIDNIGHT + 30 * HOUR) if i.episode.series == "P"]
+    assert prime[0].start == pytest.approx(MIDNIGHT + 19 * HOUR + 600)
+    assert prime[-1].end == pytest.approx(MIDNIGHT + 22 * HOUR + 600)
+
+
+def test_three_prime_times(tmp_path):
+    prime = {"hours_1": "08:00-10:00", "shows_1": ["P"], "hours_2": "19:00-22:00", "shows_2": ["Q", "R"],
+             "hours_3": "23:00-01:00", "shows_3": ["P"]}
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90, "Q": 90, "R": 90}, prime, block_size=2)
+    schedule.prepare(MIDNIGHT + 7 * HOUR)
+    assert by_hour(schedule, 7, 8) == "A1 A2 A3"
+    assert by_hour(schedule, 8, 10) == "P1 P2 P3 P4 P5 P6"
+    assert by_hour(schedule, 19, 22) == "Q1 Q2 R1 R2 Q3 Q4 R3 R4 Q5"    # taking turns
+    assert by_hour(schedule, 23, 25) == "P7 P8 P9 P10 P11 P12"          # across midnight, where it was
+    assert set(codes(schedule.between(MIDNIGHT + 10 * HOUR, MIDNIGHT + 19 * HOUR - 1))) == set("A 0123456789")
+
+
+def test_prime_time_follows_when_times_move(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90}, EVENING)
+    now = MIDNIGHT + 18 * HOUR
+    schedule.prepare(now)
+    assert by_hour(schedule, 18, 20) == "A1 A2 A3 P1 P2 P3"
+    schedule.cut(schedule.at(now), now + 600, now + 600)                # ten minutes earlier: one more is needed
+    items = schedule.between(now, MIDNIGHT + 30 * HOUR)
+    assert codes(items[:6]) == "A1 A2 A3 A4 P1 P2"
+    for item in items:
+        assert (item.episode.series == "P") == (19 * HOUR <= item.start - MIDNIGHT < 22 * HOUR)
+    for previous, following in zip(items, items[1:]):
+        assert following.start == pytest.approx(previous.end, abs=1e-4)
+    schedule.cut(items[4], items[4].start, items[4].start)              # nothing is lost within prime time
+    assert codes(schedule.upcoming(items[3].start, 2)) == "P2 P3"
+
+
+def test_skipping_into_the_time_before(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90}, EVENING)
+    now = MIDNIGHT + 18 * HOUR
+    schedule.prepare(now)
+    last = schedule.at(MIDNIGHT + 18.8 * HOUR)
+    assert codes([last]) == "A3"
+    schedule.cut(last, last.start + 60, last.start + 60)                # P1 would begin at 18:41
+    assert codes(schedule.upcoming(last.start, 2)) == "A4 P1"
+
+
+def test_a_frozen_programme_uses_the_hours_of_the_clock(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90}, EVENING)
+    frozen = MIDNIGHT + 10 * HOUR
+    schedule.prepare(frozen)
+    assert "P" not in codes(schedule.between(frozen, frozen + HOUR))
+    schedule.delay = lambda: 9.5 * HOUR                                 # "pause" mode: it is 19:30 now
+    schedule.refresh(frozen)
+    assert codes(schedule.between(frozen, frozen + HOUR)) == "A1 P1 P2"
+    schedule.shift(frozen, 9.5 * HOUR)
+    schedule.delay = lambda: 0
+    schedule.extend(frozen + 9.5 * HOUR)
+    assert codes(schedule.between(frozen + 9.5 * HOUR, frozen + 10.5 * HOUR)) == "A1 P1 P2"
+
+
+def test_prime_time_is_set_changed_and_removed(tmp_path):
+    schedule, db = make(tmp_path, {"A": 90, "B": 90, "P": 90})
+    now = MIDNIGHT + 18 * HOUR
+    schedule.prepare(now)                                               # A1 is on air
+    schedule.config = make_config(tmp_path, prime_time=EVENING)
+    schedule.prepare(now + 60)
+    assert by_hour(schedule, 18, 20) == "A1 A2 A3 P1 P2 P3"
+    assert by_hour(schedule, 22, 24) == "A4 B1 B2 B3 B4 A5"
+    schedule.config = make_config(tmp_path, prime_time={**EVENING, "hours_1": "20:00-22:00"})
+    schedule.prepare(now + 60)
+    assert by_hour(schedule, 18, 21) == "A1 A2 A3 A4 B1 B2 P1 P2 P3"
+    schedule.config = make_config(tmp_path)
+    schedule.prepare(MIDNIGHT + 20 * HOUR + 60)                         # P1 is on air: it ends
+    assert by_hour(schedule, 20, 23) == "P1 B3 B4 P2 P3 P4 P5 A5 A6"
+
+
+def test_the_channel_is_never_empty(tmp_path):
+    schedule, db = with_prime(tmp_path, {"A": 90, "P": 90}, {"hours_1": "19-22", "shows_1": ["Gone"]})
+    schedule.prepare(MIDNIGHT + 18 * HOUR)                              # that show does not exist
+    assert by_hour(schedule, 19, 20) == "A4 P1 P2"
+    everything, _ = with_prime(tmp_path, {"P": 90, "Q": 90}, {"hours_1": "19-22", "shows_1": ["P", "Q"]})
+    everything.prepare(MIDNIGHT + 10 * HOUR)                            # all are in prime time
+    items = everything.between(MIDNIGHT + 10 * HOUR, MIDNIGHT + 34 * HOUR)
+    assert items[-1].end >= MIDNIGHT + 34 * HOUR
+
+
+def test_a_prime_time_show_that_comes_back(tmp_path):
+    schedule, db = with_prime(tmp_path, {"A": 90, "P": 90}, EVENING)
+    schedule.prepare(MIDNIGHT + 18 * HOUR)
+    db.execute("UPDATE episodes SET status='missing' WHERE series='P'")
+    schedule.refresh(MIDNIGHT + 18 * HOUR + 60)
+    assert by_hour(schedule, 19, 20) == "A4 A5 A6"
+    db.execute("UPDATE episodes SET status='ok'")
+    schedule.refresh(MIDNIGHT + 18 * HOUR + 120)
+    assert by_hour(schedule, 18, 20) == "A1 A2 A3 P1 P2 P3"
+
+
+def test_idents_around_prime_time(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90}, EVENING)
+    schedule.config.ident.between = "shows"
+    schedule.ident_seconds = 20
+    schedule.prepare(MIDNIGHT + 18 * HOUR)
+    items = schedule.between(MIDNIGHT + 18 * HOUR, MIDNIGHT + 24 * HOUR)
+    for previous, following in zip(items, items[1:]):
+        assert (following.lead == 20) == (previous.episode.series != following.episode.series)
+
+
+def test_a_schedule_longer_than_a_day_is_shortened(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 90, "B": 90})
+    schedule.config.schedule.hours_ahead = 48                           # as an earlier version did
+    schedule.prepare(T0)
+    before = codes(schedule.between(T0, T0 + 30 * HOUR))
+    schedule.config.schedule.hours_ahead = 24
+    schedule.refresh(T0)
+    assert schedule.at(T0 + 26 * HOUR) is None
+    schedule.refresh(T0 + 6 * HOUR)
+    assert codes(schedule.between(T0, T0 + 30 * HOUR)) == before        # nobody lost a place

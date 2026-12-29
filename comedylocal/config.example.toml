@@ -47,8 +47,20 @@ block_size = 4
 order = "alphabetical"
 # Used when order = "manual": folder names, in order. Shows not listed come last.
 manual_order = []
-# How many hours of programme are generated in advance.
-hours_ahead = 48
+# How many hours of programme are generated in advance, also for the guide: at most 24.
+hours_ahead = 24
+
+[prime_time]
+# Up to three prime times: hours of the day, by this computer's clock, and the folder names of the
+# shows for them. These shows are aired only then, taking turns; all the others fill the rest of
+# the day. An episode that has begun is never cut, so prime time can begin and end a little late.
+# Example: hours_1 = "19:00-22:00" and shows_1 = ["Sample Show"]. Across midnight: "22:00-01:00".
+hours_1 = ""
+shows_1 = []
+hours_2 = ""
+shows_2 = []
+hours_3 = ""
+shows_3 = []
 
 [logo]
 enabled = true

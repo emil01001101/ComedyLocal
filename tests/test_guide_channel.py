@@ -99,7 +99,7 @@ def test_over_http_as_ts_and_hls(tools, tmp_path, shows):  # noqa: F811
         async with serving(tools, tmp_path, shows) as (client, station, channel):
             root = ET.fromstring((await client.get("/epg.xml")).content)
             assert [c.get("id") for c in root.iter("channel")] == ["comedylocal", "comedylocal-guide"]
-            assert len(root.findall("programme[@channel='comedylocal-guide']")) >= 48
+            assert len(root.findall("programme[@channel='comedylocal-guide']")) == 27      # 3 past hours and 24
             assert (await client.head("/live/comedylocal-guide.ts")).status_code == 200
             assert station.guides["comedylocal-guide"].state == "stopped"
 

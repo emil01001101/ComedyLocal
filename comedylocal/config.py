@@ -19,8 +19,26 @@ X264_PRESETS = (
 )
 
 
+PRIME_TIMES = ("1", "2", "3")
+MAX_HOURS_AHEAD = 24
+MINUTES_A_DAY = 24 * 60
+
+
 class ConfigError(Exception):
     """One or more invalid settings; the message is meant for the user."""
+
+
+def parse_hours(text: str) -> tuple[int, int] | None:
+    """"19:00-22:00" as minutes of the day; None if it is something else."""
+    match = re.fullmatch(r"(\d{1,2})(?::(\d\d))?\s*[-–]\s*(\d{1,2})(?::(\d\d))?", text)
+    if not match:
+        return None
+    hour, minute, last_hour, last_minute = (int(part or 0) for part in match.groups())
+    begin, end = hour * 60 + minute, last_hour * 60 + last_minute
+    if max(minute, last_minute) > 59 or begin >= MINUTES_A_DAY or end > MINUTES_A_DAY:
+        return None
+    end %= MINUTES_A_DAY                                  # 24:00 is midnight
+    return None if begin == end else (begin, end)
 
 
 @dataclass
@@ -53,7 +71,38 @@ class ScheduleConfig:
     block_size: int = 4
     order: str = "alphabetical"
     manual_order: list[str] = field(default_factory=list)
-    hours_ahead: float = 48
+    hours_ahead: float = 24
+
+
+@dataclass
+class Slot:
+    """One prime time: from minute ``begin`` of the day up to ``end``, perhaps across midnight."""
+    key: str
+    begin: int
+    end: int
+    shows: list[str]
+
+    def covers(self, minute: int) -> bool:
+        if self.begin < self.end:
+            return self.begin <= minute < self.end
+        return minute >= self.begin or minute < self.end
+
+
+@dataclass
+class PrimeTimeConfig:
+    hours_1: str = ""
+    shows_1: list[str] = field(default_factory=list)
+    hours_2: str = ""
+    shows_2: list[str] = field(default_factory=list)
+    hours_3: str = ""
+    shows_3: list[str] = field(default_factory=list)
+
+    def slots(self) -> list[Slot]:
+        """The prime times in use: those with hours."""
+        return [
+            Slot(key, *hours, getattr(self, f"shows_{key}"))
+            for key in PRIME_TIMES if (hours := parse_hours(getattr(self, f"hours_{key}")))
+        ]
 
 
 @dataclass
@@ -134,6 +183,7 @@ class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    prime_time: PrimeTimeConfig = field(default_factory=PrimeTimeConfig)
     logo: LogoConfig = field(default_factory=LogoConfig)
     banner: BannerConfig = field(default_factory=BannerConfig)
     ident: IdentConfig = field(default_factory=IdentConfig)
@@ -294,6 +344,24 @@ def validate(config: Config, errors: list[str]) -> None:
     integer("[schedule] block_size", config.schedule.block_size)
     one_of("[schedule] order", config.schedule.order, ("alphabetical", "manual", "random"))
     between("[schedule] hours_ahead", config.schedule.hours_ahead, 1, 24 * 14)
+    # Older settings may ask for more than the guide has nowadays.
+    config.schedule.hours_ahead = min(config.schedule.hours_ahead, MAX_HOURS_AHEAD)
+
+    prime = config.prime_time
+    for key in PRIME_TIMES:
+        text = getattr(prime, f"hours_{key}")
+        hours = parse_hours(text)
+        if hours:
+            setattr(prime, f"hours_{key}", "-".join(f"{m // 60:02}:{m % 60:02}" for m in hours))
+            if not getattr(prime, f"shows_{key}"):
+                errors.append(f"[prime_time] shows_{key}: choose at least one show")
+        elif text:
+            errors.append(f'[prime_time] hours_{key}: write the hours as "19:00-22:00", got "{text}"')
+    slots = prime.slots()
+    for index, slot in enumerate(slots):
+        for other in slots[:index]:
+            if slot.covers(other.begin) or other.covers(slot.begin):
+                errors.append(f"[prime_time] hours_{slot.key}: overlaps with prime time {other.key}")
 
     one_of("[logo] corner", config.logo.corner, CORNERS)
     between("[logo] size_percent", config.logo.size_percent, 1, 50)

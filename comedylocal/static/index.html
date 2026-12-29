@@ -58,7 +58,7 @@
         <button id="replan" type="button" aria-describedby="replan-help">Rebuild the guide</button>
         <span id="answer" role="status"></span>
       </p>
-      <p id="replan-help" class="quiet">New shows join the guide at its end, up to two days from now. Rebuild it to see them sooner.</p>
+      <p id="replan-help" class="quiet">New shows join the guide at its end, up to a day from now. Rebuild it to see them sooner.</p>
       <p id="library" class="quiet"></p>
     </section>
 
@@ -79,6 +79,13 @@
             <label for="block">Episodes in a row from the same show</label>
             <input id="block" name="block" type="number" min="1" max="1000" step="1" required inputmode="numeric">
           </p>
+        </fieldset>
+        <fieldset aria-describedby="prime-help">
+          <legend>Prime time</legend>
+          <p id="prime-help" class="quiet">Shows chosen here are aired only between these hours, and nothing else is aired then.
+            All the other shows fill the rest of the day as usual. An episode that has begun is never cut, so prime time
+            can begin and end a few minutes late. The hours are those of the server's clock, which says <span id="clock"></span>.</p>
+          <div id="prime"></div>
         </fieldset>
         <fieldset>
           <legend>Logo</legend>

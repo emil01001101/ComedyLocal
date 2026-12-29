@@ -243,7 +243,7 @@ The link is `http://SERVER-ADDRESS:8383/playlist.m3u`, for example
 
 | Address | What it is |
 | --- | --- |
-| `/` | Web page: now, next, player, control, settings, state of the station, guide for two days |
+| `/` | Web page: now, next, player, control, settings, state of the station, guide for 24 hours |
 | `/playlist.m3u` | Channel list (MPEG-TS) |
 | `/playlist.m3u?format=hls` | The same list with HLS, for players that prefer it |
 | `/epg.xml` | Programme guide (XMLTV) |
@@ -280,7 +280,7 @@ bouquets). The channels play like any other: audio and subtitle tracks are chose
 buttons.
 
 - **Now and next** come with the stream.
-- **The guide** for the next two days is fetched by a small plugin, about half a minute after a start
+- **The guide** for the next 24 hours is fetched by a small plugin, about half a minute after a start
   and then every half hour. *EPG Import* is not needed. The receiver's clock must be right.
 - If the server's address changes, run the command again. Give the server a fixed address in the router.
 - It refuses to run while the receiver records. Your other lists and settings stay as they are.
@@ -296,7 +296,7 @@ There are three ways, and all of them are on by default:
 | Way | Where it works |
 | --- | --- |
 | **The channel *ComedyLocal Guide***, right after the main one in the list | On anything that plays the channel. It shows the next six hours on the screen, turning the page every 12 seconds. |
-| **The player's own guide**, from `/epg.xml` | Kodi, TiviMate and other IPTV apps that read XMLTV; OpenATV through its installer. Two to three days ahead. |
+| **The player's own guide**, from `/epg.xml` | Kodi, TiviMate and other IPTV apps that read XMLTV; OpenATV through its installer. The next 24 hours. |
 | **The guide inside the MPEG-TS stream** (DVB EIT) | VLC, and televisions or boxes that read it, with their *Guide* or *Info* button. The next 24 hours, or 300 programmes. Many IPTV apps ignore it. HLS does not have it. |
 
 If your app has no guide button, or the guide stays empty, use the channel. It costs very little:
@@ -362,13 +362,24 @@ begins, `enabled = false` never. If the file is missing or damaged, the channel 
 ## Settings
 
 **On the web page**, under *Channel settings*: which shows are on the channel, their order, how many
-episodes in a row, the logo, and the announcement of the next episode. Changes apply at once, for
+episodes in a row, prime time, the logo, and the announcement of the next episode. Changes apply at once, for
 everybody, without a restart. The show on air always finishes its episode.
 
 **Reset progress**, beside each show, makes it start again from its first episode (season 1, episode 1), after a
 question to confirm it. The episode on air ends first. The other shows keep their place, and the change is saved at once.
 
-New shows join the guide at its end, up to two days later. *Rebuild the guide* plans everything after
+**Prime time**: up to three intervals, such as 19:00–22:00, each with its own show or shows.
+
+- A show chosen for prime time is aired only then. If an interval has several shows, they take turns, with as many
+  episodes in a row as set above.
+- All the other shows fill the rest of the day in the usual order, and go on after prime time where they were.
+- An episode is never cut: prime time begins with the first episode after its hour, and the last one that
+  begins in it is shown to its end. The guide has the exact times.
+- An interval may cross midnight (22:00–01:00), but intervals may not overlap. The same show can be in more than one.
+- The hours are those of the server's clock; the page shows it. After changing the computer's time zone, restart ComedyLocal.
+- If none of an interval's shows is available, the usual programme is aired. At least one show must stay out of prime time.
+
+New shows join the guide at its end, up to a day later. *Rebuild the guide* plans everything after
 the current block again, so that they come sooner.
 
 **Everything else** is in `config.toml`, with an explanation next to each setting; the original is

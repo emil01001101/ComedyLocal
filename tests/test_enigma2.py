@@ -96,7 +96,7 @@ def on_receiver(root, shell, script, base):
     events = cache.guide[services[0]]
     assert events[0][0] <= time.time() < events[0][0] + events[0][1]
     assert all(a[0] + a[1] == b[0] for a, b in zip(events, events[1:]))
-    assert events[-1][0] + events[-1][1] > time.time() + 40 * 3600
+    assert events[-1][0] + events[-1][1] > time.time() + 23 * 3600
     assert events[0][2] == "Țara & Râsul | S01E01 – Ăla & 'ăsta'"
 
     assert run("remove").returncode == 0

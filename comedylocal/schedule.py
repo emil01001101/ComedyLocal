@@ -7,6 +7,14 @@ The generator works one episode at a time on a small JSON-friendly *state*:
     current    show whose block is being filled
     left       episodes left in that block
 
+Every prime time has a rotation of its own, with only its shows, which the ordinary
+rotation then leaves out. Which one is asked depends on the time of day at which an
+episode begins. For this the state also holds:
+
+    prime      prime time -> its own queue, current and left; positions are common
+    plan       the rotation that chose the last episode: a prime time, or "" for the ordinary one
+    last       show of the last episode
+
 The state reached after each item is stored next to it, so the future can be
 regenerated from any point without losing anybody's place. Positions are sort
 keys, not indexes: adding or deleting files never shifts them.
@@ -20,8 +28,10 @@ import json
 import logging
 import math
 import random
+import time
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import Callable
 
 from . import naming
 from .config import Config
@@ -166,6 +176,8 @@ class Schedule:
         self.db = db
         self.channel = channel
         self.ident_seconds: float | None = None      # None: not known yet
+        # How much later than stored everything would air ("pause" mode, while nobody watches).
+        self.delay: Callable[[], float] = lambda: 0
 
     # --- generation ---
 
@@ -203,9 +215,40 @@ class Schedule:
             for row in sorted(rows, key=lambda row: naming.natural_key(row["series"]))
         ]
 
-    def _rotation(self) -> Rotation:
+    def _rotations(self) -> dict[str, Rotation]:
+        """The ordinary rotation under "", and those of the prime times that have something to air."""
         options = self.config.schedule
-        return Rotation(self._episodes(), options.block_size, options.order, options.manual_order)
+        episodes, prime = self._episodes(), set()
+        catalogues: dict[str, dict[str, list[Episode]]] = {}
+        for slot in self.config.prime_time.slots():
+            wanted = {naming.show_key(name) for name in slot.shows}
+            prime |= wanted
+            if chosen := {name: eps for name, eps in episodes.items() if naming.show_key(name) in wanted}:
+                catalogues[slot.key] = chosen
+        # If prime time has all the shows, they fill the rest of the day too: never an empty channel.
+        catalogues[""] = {
+            name: eps for name, eps in episodes.items() if naming.show_key(name) not in prime
+        } or episodes
+        return {
+            key: Rotation(catalogue, options.block_size, options.order, options.manual_order)
+            for key, catalogue in catalogues.items()
+        }
+
+    def _plan_at(self, moment: float, rotations: dict[str, Rotation]) -> str:
+        """Which rotation chooses an episode that begins at ``moment``."""
+        local = time.localtime(moment + self.delay())
+        minute = local.tm_hour * 60 + local.tm_min
+        return next((slot.key for slot in self.config.prime_time.slots()
+                     if slot.key in rotations and slot.covers(minute)), "")
+
+    @staticmethod
+    def _step(rotations: dict[str, Rotation], plan: str, state: dict) -> tuple[Episode, dict]:
+        prime = state.get("prime", {})
+        own = {**prime.get(plan, {}), "positions": state.get("positions", {})} if plan else state
+        episode, own = rotations[plan].step(own)
+        if plan:
+            own = {"positions": own.pop("positions"), "prime": {**prime, plan: own}}
+        return episode, {**state, **own, "plan": plan, "last": episode.series}
 
     def _airtime(self, seconds: float) -> float:
         """Whole number of frames, so that episodes join exactly."""
@@ -220,10 +263,12 @@ class Schedule:
 
     def _settings_signature(self) -> str:
         options, library = self.config.schedule, self.config.library
-        return json.dumps([
+        settings = [
             options.block_size, options.order, options.manual_order,
             sorted(library.exclude), library.include_specials,
-        ])
+        ]
+        slots = [[slot.key, slot.begin, slot.end, sorted(slot.shows)] for slot in self.config.prime_time.slots()]
+        return json.dumps(settings + [slots] if slots else settings)
 
     def prepare(self, now: float) -> None:
         """At startup and after a change: honours the settings, then fills the programme."""
@@ -231,7 +276,7 @@ class Schedule:
         stored = self.db.get_state(self.channel, "settings")
         if stored is not None and stored != signature:
             log.info("Schedule settings changed: regenerating everything after the current episode")
-            self.regenerate(now)
+            self.regenerate(now, json.loads(stored)[0])
         self.db.set_state(self.channel, "settings", signature)
         self.refresh(now)
 
@@ -241,7 +286,9 @@ class Schedule:
         self.regenerate(now)
         self.refresh(now)
 
-    def regenerate(self, now: float) -> None:
+    def regenerate(self, now: float, block_size: int | None = None) -> None:
+        """Forget everything after the current episode and begin new rounds. ``block_size`` is
+        the one until now, if it has changed."""
         if self.at(now) is None and self.upcoming(now, 1):
             self.refresh(now)                            # the clock was wrong: close the gap first
         with self.db.transaction():
@@ -250,16 +297,23 @@ class Schedule:
                 return
             row = self.db.one("SELECT state_after FROM schedule WHERE id=?", current.id)
             state = json.loads(row["state_after"])
-            # Complete the block on air (with its new size), then go on with the
-            # shows that follow it in the new order.
-            show = current.episode.series
-            rotation = self._rotation()
-            rotation.catalogue.setdefault(show, [current.episode])      # it may just have been excluded
-            queue = rotation.new_round(show)
-            if self.config.schedule.order != "random" and show in queue:
-                queue = queue[queue.index(show) + 1:]
-            state["queue"] = queue
-            state["left"] = max(0, self.config.schedule.block_size - self._aired_in_block(current))
+            size = self.config.schedule.block_size
+            more = size - (block_size or size)
+
+            def again(rotation: Rotation, own: dict) -> dict:
+                """Complete the last block (with its new size), then go on with the shows
+                that follow it in the new order."""
+                show = own.get("current")
+                if show is not None:
+                    rotation.catalogue.setdefault(show, [current.episode])      # it may just have been excluded
+                queue = rotation.new_round(show)
+                if self.config.schedule.order != "random" and show in queue:
+                    queue = queue[queue.index(show) + 1:]
+                return {**own, "queue": queue, "left": max(0, own.get("left", 0) + more)}
+            rotations = self._rotations()
+            prime = {key: again(rotations[key], own) for key, own in state.get("prime", {}).items()
+                     if key in rotations}
+            state = {**again(rotations[""], state), "prime": prime}
             self.db.execute(
                 "DELETE FROM schedule WHERE channel=? AND start>?", self.channel, current.start
             )
@@ -293,19 +347,34 @@ class Schedule:
             self.db.set_state(self.channel, "rotation", reset(state))
         self.refresh(now)
 
-    def _aired_in_block(self, current: Item) -> int:
-        count = 0
+    def _follow_prime_time(self, after: float, rotations: dict[str, Rotation]) -> None:
+        """Times move (a skipped episode, another ident, the clock): plan again from the first
+        episode after ``after`` that no longer begins in the prime time it was chosen for."""
+        if not self.config.prime_time.slots():
+            return
         for row in self.db.query(
-            _ITEM_SQL + " WHERE s.channel=? AND s.start<=? ORDER BY s.start DESC, s.id DESC LIMIT ?",
-            self.channel, current.start, self.config.schedule.block_size,
+            "SELECT id, start, state_after FROM schedule WHERE channel=? AND start>? ORDER BY start, id",
+            self.channel, after,
         ):
-            if row["series"] != current.episode.series:
-                break
-            count += 1
-        return count
+            if json.loads(row["state_after"]).get("plan", "") != self._plan_at(row["start"], rotations):
+                self._forget_from(row["start"])
+                return
 
-    def extend(self, now: float) -> int:
-        """Generate the programme up to the configured horizon."""
+    def _begun(self, now: float) -> float:
+        """Whatever begins later than this may still change."""
+        current = self.at(now)
+        return current.start if current else now - 0.002
+
+    def extend(self, now: float, after: float | None = None) -> int:
+        """Generate the programme up to the configured horizon. ``after``: see _follow_prime_time."""
+        rotations = self._rotations()
+        if not rotations[""].catalogue:
+            return 0
+        with self.db.transaction():
+            self._follow_prime_time(self._begun(now) if after is None else after, rotations)
+            return self._fill(now, rotations)
+
+    def _fill(self, now: float, rotations: dict[str, Rotation]) -> int:
         horizon = now + self.config.schedule.hours_ahead * 3600
         last = self.db.one(
             "SELECT MAX(start+duration) AS finish FROM schedule WHERE channel=?", self.channel
@@ -313,29 +382,25 @@ class Schedule:
         start = max(last, now) if last is not None else now
         if start >= horizon:
             return 0
-        rotation = self._rotation()
-        if not rotation.catalogue:
-            return 0
         state = self.db.get_state(self.channel, "rotation", {})
         added = 0
-        with self.db.transaction():
-            while start < horizon:
-                previous = state.get("current")
-                episode, state = rotation.step(state)
-                lead = self._lead(previous, episode.series)
-                duration = lead + self._airtime(episode.duration)
-                self.db.execute(
-                    "INSERT INTO schedule(channel, start, duration, lead, episode_id, state_after)"
-                    " VALUES(?,?,?,?,?,?)",
-                    self.channel, start, duration, lead, episode.id, json.dumps(state),
-                )
-                start += duration
-                added += 1
-            self.db.set_state(self.channel, "rotation", state)
+        while start < horizon:
+            previous = state.get("last", state.get("current"))
+            episode, state = self._step(rotations, self._plan_at(start, rotations), state)
+            lead = self._lead(previous, episode.series)
+            duration = lead + self._airtime(episode.duration)
             self.db.execute(
-                "DELETE FROM schedule WHERE channel=? AND start+duration<?",
-                self.channel, now - KEEP_HISTORY,
+                "INSERT INTO schedule(channel, start, duration, lead, episode_id, state_after)"
+                " VALUES(?,?,?,?,?,?)",
+                self.channel, start, duration, lead, episode.id, json.dumps(state),
             )
+            start += duration
+            added += 1
+        self.db.set_state(self.channel, "rotation", state)
+        self.db.execute(
+            "DELETE FROM schedule WHERE channel=? AND start+duration<?",
+            self.channel, now - KEEP_HISTORY,
+        )
         return added
 
     # --- queries ---
@@ -384,7 +449,7 @@ class Schedule:
                 if item.episode.status != "ok":
                     # Everything from here on is planned again, not just taken out: otherwise the
                     # show's place would stay where the vanished episodes had already brought it.
-                    self._forget_from(item)
+                    self._forget_from(item.start)
                     log.warning("Scheduled episodes are gone; the programme was planned again without them")
                     break
                 lead = item.lead if self.ident_seconds is None else self._lead(previous, item.episode.series)
@@ -393,14 +458,18 @@ class Schedule:
                     self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?", duration, lead, item.id)
                 previous = item.episode.series
             self._retime(now)
+            # More than the guide has: the time ahead was longer, or the clock was wrong.
+            beyond = self.upcoming(now + self.config.schedule.hours_ahead * 3600 + 3600, 1)
+            if beyond:
+                self._forget_from(beyond[0].start)
         self.extend(now)
 
-    def _forget_from(self, item: Item) -> None:
+    def _forget_from(self, start: float) -> None:
         before = self.db.one(
             "SELECT state_after FROM schedule WHERE channel=? AND start<? ORDER BY start DESC, id DESC LIMIT 1",
-            self.channel, item.start,
+            self.channel, start,
         )
-        self.db.execute("DELETE FROM schedule WHERE channel=? AND start>=?", self.channel, item.start)
+        self.db.execute("DELETE FROM schedule WHERE channel=? AND start>=?", self.channel, start)
         self.db.set_state(self.channel, "rotation", json.loads(before["state_after"]) if before else {})
 
     def cut(self, item: Item, moment: float, now: float) -> None:
@@ -418,7 +487,7 @@ class Schedule:
             for following in self.upcoming(item.start, 1_000_000):
                 self.db.execute("UPDATE schedule SET start=? WHERE id=?", cursor, following.id)
                 cursor += following.duration
-        self.extend(now)
+        self.extend(now, moment - 0.002)
 
     def set_lead(self, item: Item, seconds: float) -> None:
         """The ident before ``item`` is now this long (the file was replaced); the rest moves."""

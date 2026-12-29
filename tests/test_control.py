@@ -43,6 +43,21 @@ def test_page_settings_survive_a_restart_until_the_file_changes(tmp_path):
     assert back.schedule.block_size == 4 and back.library.exclude == ["A"]
 
 
+def test_prime_time_survives_a_restart_as_a_whole(tmp_path):
+    db = Database(":memory:")
+    in_file = {"hours_1": "8-10", "shows_1": ["A"]}
+    settings = Settings(make_config(tmp_path, prime_time=in_file), db, "c")
+    # Prime time 1 now overlaps with what the file has: checked one by one, these would be refused.
+    settings.change({"prime_time": {"hours_1": "19:00-22:00", "shows_1": ["B"], "hours_2": "9-11", "shows_2": ["A"]}})
+    chosen = settings.current()["prime_time"]
+    assert (chosen["hours_1"], chosen["hours_2"]) == ("19:00-22:00", "09:00-11:00")
+    for _ in range(2):
+        assert Settings(make_config(tmp_path, prime_time=in_file), db, "c").current()["prime_time"] == chosen
+    edited = {"hours_1": "8-10", "shows_1": ["A"], "hours_3": "20-21", "shows_3": ["C"]}
+    file = Settings(make_config(tmp_path, prime_time=edited), db, "c").current()["prime_time"]
+    assert (file["hours_1"], file["hours_2"], file["shows_3"]) == ("08:00-10:00", "", ["C"])    # the file counts, all of it
+
+
 @pytest.mark.parametrize("wrong", [
     [], {"server": {"port": 1}}, {"library": {"media_dirs": ["/"]}}, {"library": ["exclude"]},
     {"schedule": {"block_size": 0}}, {"schedule": {"block_size": "4"}}, {"schedule": {"order": "x"}},
@@ -364,6 +379,12 @@ def test_settings_guide_and_health_over_http(tools, tmp_path, shows):  # noqa: F
             ):
                 response = await http.post("/api/settings", content=body, headers=own)
                 assert response.status_code == code and isinstance(response.json()["detail"], str)
+            only = {"prime_time": {"hours_1": "19:00-22:00", "shows_1": ["Țara & Râsul"]}}
+            refused = await http.post("/api/settings", json=only, headers=own)      # and the rest of the day?
+            assert refused.status_code == 422 and "out of prime time" in refused.json()["detail"]
+            only["prime_time"] |= {"hours_2": "22:00-19:00", "shows_2": ["Țara & Râsul"]}
+            assert (await http.post("/api/settings", json=only, headers=own)).status_code == 200
+            assert re.fullmatch(r"\d\d:\d\d", (await http.get("/api/settings")).json()["clock"])
             foreign = {"Origin": "http://evil.example"}
             assert (await http.post("/api/settings", json={}, headers=foreign)).status_code == 403
             assert (await http.post("/api/replan", headers=foreign)).status_code == 403
@@ -387,7 +408,7 @@ def test_settings_guide_and_health_over_http(tools, tmp_path, shows):  # noqa: F
             assert any("starts again" in e["text"] for e in (await http.get("/api/health")).json()["events"])
 
             programme = (await http.get("/api/guide")).json()["programme"]
-            assert programme[-1]["end"] - programme[0]["start"] > 40 * 3600
+            assert 23 * 3600 < programme[-1]["end"] - programme[0]["start"] < 25 * 3600
             assert all(a["end"] == pytest.approx(b["start"], abs=0.01) for a, b in zip(programme, programme[1:]))
             station.db.execute("UPDATE episodes SET status='broken', error='/secret/path' WHERE episode=3")
             health = (await http.get("/api/health")).json()

@@ -11,7 +11,7 @@ import copy
 import logging
 from typing import Any
 
-from .config import Config, ConfigError, check_type, validate
+from .config import PRIME_TIMES, Config, ConfigError, check_type, validate
 from .db import Database
 
 log = logging.getLogger(__name__)
@@ -19,9 +19,11 @@ log = logging.getLogger(__name__)
 CHANGEABLE = {
     "library": ("exclude",),
     "schedule": ("block_size", "order", "manual_order"),
+    "prime_time": tuple(f"{name}_{key}" for key in PRIME_TIMES for name in ("hours", "shows")),
     "logo": ("enabled", "corner"),
     "banner": ("enabled", "text"),
 }
+_TOGETHER = {"prime_time"}        # sections whose values only make sense together: hours, and the shows for them
 _KEY = "page_settings"
 _MAX_NAMES = 10_000
 
@@ -41,21 +43,22 @@ class Settings:
     def _load(self) -> None:
         stored = self.db.get_state(self.channel, _KEY, {})
         for section, keys in CHANGEABLE.items():
-            for key in keys:
+            for group in ([keys] if section in _TOGETHER else [(key,) for key in keys]):
                 try:
-                    saved = stored[section][key]
-                    value, file = saved["value"], saved["file"]
+                    values = {key: stored[section][key]["value"] for key in group}
+                    file = {key: stored[section][key]["file"] for key in group}
                 except (KeyError, TypeError):
                     continue
-                if file != self._file[section][key]:
-                    log.info("[%s] %s was changed in config.toml, which replaces the web page's choice", section, key)
+                name = f"[{section}]" if section in _TOGETHER else f"[{section}] {group[0]}"
+                if file != {key: self._file[section][key] for key in group}:
+                    log.info("%s was changed in config.toml, which replaces the web page's choice", name)
                     continue
                 try:
-                    self._apply({section: {key: value}})
+                    self._apply({section: values})
                 except ConfigError as exc:           # e.g. written by another version
                     log.warning("Ignoring a stored setting. %s", exc)
                     continue
-                log.info("[%s] %s: using the value chosen on the web page", section, key)
+                log.info("%s: using the value chosen on the web page", name)
         # Choices replaced by the file are forgotten, or they would return with the file's old value.
         if stored != self._chosen():
             self.db.set_state(self.channel, _KEY, self._chosen())
@@ -70,11 +73,20 @@ class Settings:
         stored: dict[str, dict] = {}
         for section, values in self.current().items():
             for key, value in values.items():
-                if value != self._file[section][key]:
+                if value != self._file[section][key] or (section in _TOGETHER and values != self._file[section]):
                     stored.setdefault(section, {})[key] = {"value": value, "file": self._file[section][key]}
         return stored
 
     def _apply(self, changes: Any) -> None:
+        trial, accepted = self._try(changes)
+        for section, key in accepted:
+            setattr(getattr(self.config, section), key, getattr(getattr(trial, section), key))
+
+    def preview(self, changes: Any) -> Config:
+        """The configuration as it would be; raises ConfigError if anything is wrong."""
+        return self._try(changes)[0]
+
+    def _try(self, changes: Any) -> tuple[Config, list[tuple[str, str]]]:
         if not isinstance(changes, dict):
             raise ConfigError("Expected settings grouped by section")
         errors: list[str] = []
@@ -103,5 +115,4 @@ class Settings:
             errors = [error for error in errors if error not in before]
         if errors:
             raise ConfigError("\n".join(errors))
-        for section, key in accepted:
-            setattr(getattr(self.config, section), key, getattr(getattr(trial, section), key))
+        return trial, accepted

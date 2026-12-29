@@ -46,6 +46,7 @@ class Channel(Live):
         super().__init__(config.channel.id, config.channel.name, layout, config.video.fps,
                          config.ffmpeg.buffer_seconds, config.channel.idle_timeout, clock)
         self.schedule = Schedule(config, db, self.id)
+        self.schedule.delay = self.delay
         self.preparer = prepare.Preparer(config, tools)
         self.logo, self.banner = Logo(config), Banner(config)
         self.ident = Ident(config, tools)
@@ -86,9 +87,14 @@ class Channel(Live):
         """Up to here the programme is already produced and must not change."""
         return max(self.present(), self.head or 0)
 
+    def guide_until(self) -> float:
+        """The guide ends with the programme that is on at this moment of the schedule."""
+        return self.present() + self.config.schedule.hours_ahead * 3600
+
     def delay(self) -> float:
         """How much later than stored the frozen programme would air if resumed now."""
-        return self.clock() - self.present()
+        paused = self.paused_at
+        return 0 if paused is None else self.clock() - paused
 
     def prepare(self) -> None:
         """At startup."""
@@ -194,6 +200,8 @@ class Channel(Live):
         if frozen is not None:
             self.schedule.shift(frozen, self.clock() - frozen)
             self.db.set_state(self.id, "paused_at", None)
+            if not self.library.scanning:                    # otherwise it is done after the scan
+                self.schedule.extend(self.clock())           # perhaps it is prime time now, or no longer
 
     def _still_watched(self, now: float) -> None:
         if self.pausing and now - self._heartbeat > HEARTBEAT:

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Iterable
 
 from . import __version__
+from .config import MAX_HOURS_AHEAD
 from .guide_channel import GuideChannel
 from .schedule import number_text
 from .stream.channel import Channel
@@ -57,8 +58,7 @@ def xmltv(channels: Iterable[Channel], base: str, guides: Iterable[GuideChannel]
             add(entry, "icon", src=f"{base}/logo.png")
     for channel in channels:
         present, delay = channel.present(), channel.delay()
-        horizon = present + channel.config.schedule.hours_ahead * 3600 + 86400
-        for item in channel.schedule.between(present - PAST_HOURS * 3600, horizon):
+        for item in channel.schedule.between(present - PAST_HOURS * 3600, channel.guide_until()):
             episode = item.episode
             # While the channel is frozen ("pause" mode), times count from now.
             entry = add(root, "programme", start=stamp(item.start + delay), stop=stamp(item.end + delay),
@@ -75,7 +75,7 @@ def xmltv(channels: Iterable[Channel], base: str, guides: Iterable[GuideChannel]
     for channel in guides:
         # Always the same thing, but without entries some apps hide a channel.
         hour = channel.clock() // 3600 - PAST_HOURS
-        for start in range(int(hour), int(hour) + PAST_HOURS + 48):
+        for start in range(int(hour), int(hour) + PAST_HOURS + MAX_HOURS_AHEAD):
             entry = add(root, "programme", start=stamp(start * 3600), stop=stamp(start * 3600 + 3600),
                         channel=channel.id)
             add(entry, "title", channel.name)
