@@ -161,7 +161,7 @@ def _clean(text: str) -> str:
     text = _RELEASE_TAGS.sub("", text)
     if " " not in text.strip():
         text = text.replace(".", " ")
-    return re.sub(r"\s+", " ", text.replace("_", " ")).strip(" -.[](){}")
+    return re.sub(r"\s+", " ", text.replace("_", " ")).strip(" -–—.[](){}")
 
 
 def parse_episode(relative: PurePosixPath) -> EpisodeName:

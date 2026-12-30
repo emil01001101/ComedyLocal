@@ -150,6 +150,14 @@ def test_the_app_says_what_is_missing(computer):
     assert not any("desktop.linux install" in call for call in calls)
 
 
+def test_uninstall_app_without_an_app(computer):
+    computer.start("setup")
+    computer.command("python3", PYTHON.replace("*) exit 0", '*tomlkit*) exit 1 ;;\n    *) exit 0'))
+    (computer.app / ".venv/bin/python").write_bytes((computer.bin / "python3").read_bytes())
+    code, text, _ = computer.start("uninstall-app")
+    assert code == 1 and "There is no app here" in text
+
+
 def test_uninstall_app(computer):
     computer.start("setup")
     assert computer.start("uninstall-app")[0] == 0

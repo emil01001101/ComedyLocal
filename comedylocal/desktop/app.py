@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from typing import TYPE_CHECKING
 
 from ..ffmpeg import IS_WINDOWS
@@ -56,7 +57,7 @@ def main(arguments: list[str]) -> int:
         # One button on the taskbar, with our own icon.
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ComedyLocal.App")
 
-    from PySide6.QtCore import QSettings
+    from PySide6.QtCore import QDir, QLockFile, QSettings, QTimer
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWidgets import QApplication
 
@@ -69,18 +70,32 @@ def main(arguments: list[str]) -> int:
 
     # Only one per person: a second one tells the first what was wanted, and ends.
     name = "ComedyLocal-" + (os.environ.get("USERNAME") or os.environ.get("USER") or "user")
+    settings = QSettings()
+    lock = QLockFile(QDir(QDir.tempPath()).filePath(name + ".lock"))
+    lock.setStaleLockTime(0)                                      # however old, it counts while its owner runs
+    # Without a lock file (a full disk, say), whoever answers is the first.
+    first = lock.tryLock(0) or lock.error() != QLockFile.LockError.LockFailedError
     socket = QLocalSocket()
+    until = time.monotonic() + (0 if first else 5)                # the other one may just be starting
     socket.connectToServer(name)
-    if socket.waitForConnected(500):
+    while not (connected := socket.waitForConnected(500)) and time.monotonic() < until:
+        time.sleep(0.1)
+        socket.connectToServer(name)
+    if connected:
         if IS_WINDOWS:
             ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_uint(0xFFFFFFFF))
         socket.write(word.encode())
-        socket.waitForBytesWritten(1000)
-        socket.disconnectFromServer()
+        # The first one hangs up when it has read this. On Windows it would be lost if we left before.
+        socket.waitForBytesWritten(1000)                          # not true either if it went at once
+        if socket.state() == QLocalSocket.LocalSocketState.ConnectedState:
+            socket.waitForDisconnected(10_000)
         return 0
-    settings = QSettings()
     if word == "quit" or (word == "tray" and not settings.value("tray_at_sign_in", True, bool)):
         return 0
+    server = QLocalServer()                                       # before the window, which takes a while
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    QLocalServer.removeServer(name)
+    server.listen(name)
 
     from . import theme
     from .backend import create
@@ -92,15 +107,11 @@ def main(arguments: list[str]) -> int:
     window = Window(create(), settings)
     tray = Tray(window)
 
-    server = QLocalServer()
-    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-    QLocalServer.removeServer(name)
-    server.listen(name)
-
     def spoken_to() -> None:
         while other := server.nextPendingConnection():
             other.waitForReadyRead(500)
             said = bytes(other.readAll().data()).decode("ascii", "replace")
+            other.disconnectFromServer()
             other.deleteLater()
             if said == "quit":
                 app.quit()
@@ -108,6 +119,7 @@ def main(arguments: list[str]) -> int:
                 window.present()
 
     server.newConnection.connect(spoken_to)
+    QTimer.singleShot(0, spoken_to)                               # those who came before
 
     def new_colours() -> None:
         theme.apply(app)

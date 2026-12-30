@@ -1,6 +1,8 @@
 """The window of the app. It runs on every system that has Qt, without a screen."""
 
 import os
+import subprocess
+import sys
 import time
 
 import pytest
@@ -90,6 +92,44 @@ def test_a_wrong_value_is_shown_at_its_field_and_not_saved(app, window):
     assert "not here" in window.folders.problem.text() and window.names[window.menu.currentRow()] == "folders"
 
 
+@pytest.mark.parametrize("wrong", (b"[server]\noops oops\n", b"# caf\xe9\n"))
+def test_a_broken_file_is_explained_and_left_alone(app, window, wrong):
+    window.editors["channel", "name"].control.setText("Living room")
+    places.config_file().write_bytes(wrong)
+    window.save()
+    assert "Nothing was saved" in window.notice_text.text() and not window.notice.isHidden()
+    assert places.config_file().read_bytes() == wrong and window.request()
+    assert window.config.server.port == 1                                 # what the channel runs with
+
+
+def test_the_file_changes_while_the_window_is_open(app, window, tmp_path):
+    def there(*folders):
+        changes.write(places.config_file(), changes.edit(changes.read(places.config_file()), {
+            "library": {"media_dirs": [str(tmp_path / name) for name in folders]}, "server": {"port": 5}}))
+    for name in ("by hand", "here"):
+        (tmp_path / name).mkdir()
+    there("media", "by hand")
+    window.look()
+    until(app, lambda: window.editors["server", "port"].value() == 5)
+    assert len(window.folders.rows.values) == 2 and window.bar.isHidden()
+    window.folders.add(str(tmp_path / "here"))
+    there("by hand")
+    window.save()
+    until(app, lambda: not window.busy)
+    assert window.folders.rows.values == [str(tmp_path / "by hand"), str(tmp_path / "here")]
+
+
+def test_what_windows_must_be_told_after_a_change_by_hand(app, window, monkeypatch):
+    asked = []
+    monkeypatch.setattr(window.backend, "unapplied", lambda _: not asked)
+    monkeypatch.setattr(window.backend, "apply", lambda request: asked.append(request) or [])
+    window.load()
+    assert "by hand" in window.bar_text.text() and not window.discard.isEnabled()
+    window.save()
+    until(app, lambda: not window.busy)
+    assert asked == [{"again": True, "start": False}] and window.bar.isHidden()
+
+
 def test_what_windows_refuses(app, window, monkeypatch):
     def refuse(exc):
         def apply(_request):
@@ -103,6 +143,50 @@ def test_what_windows_refuses(app, window, monkeypatch):
     assert window.toast.text() == "Nothing was changed" and window.notice.isHidden()
     refuse(BackendError("netsh.exe failed: no"))
     assert "netsh.exe" in window.notice_text.text() and not window.notice.isHidden()
+
+
+def test_an_old_failure_is_forgotten(app, window, monkeypatch):
+    def refuse():
+        raise Cancelled("No password")
+    monkeypatch.setattr(window.backend, "start", refuse)
+    window.control("start")
+    until(app, lambda: not window.busy)
+    assert window.notice_text.text() == "No password" and not window.notice.isHidden()
+    monkeypatch.undo()
+    window.control("start")
+    assert window.notice.isHidden()
+    until(app, lambda: not window.busy)
+
+
+@pytest.mark.parametrize("path", ["/media/" + "a_very_long_name_" * 9, "D:\\" + "x" * 150])
+def test_long_names_fit_in_a_small_window(app, window, path):
+    window.resize(780, 520)
+    window.show_page("folders")
+    window.folders.show_values([path], {})
+    window.folders.show_problem(f"folder not found: {path}")
+    app.processEvents()
+    assert window.folders.widget().minimumSizeHint().width() <= window.folders.viewport().width()
+    assert window.folders.rows.values == [path] and window.folders.problem.text().endswith(path)
+
+
+def test_only_one_app_however_quickly_they_start(tmp_path):
+    env = os.environ | {"USER": f"test{os.getpid()}", "USERNAME": f"test{os.getpid()}", "TMPDIR": str(tmp_path),
+                        "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path), "COMEDYLOCAL_HOME": str(tmp_path),
+                        "PYTHONPATH": os.getcwd()}
+    def start(*options):
+        return subprocess.Popen([sys.executable, "-m", "comedylocal.desktop.app", "--demo", *options], env=env)
+    apps = [start(), start(), start()]
+    try:
+        end = time.monotonic() + 20
+        while sum(app.poll() is None for app in apps) > 1:
+            assert time.monotonic() < end, "more than one stays"
+            time.sleep(0.05)
+        assert start("--quit").wait(20) == 0
+        assert [app.wait(20) for app in apps] == [0, 0, 0]
+    finally:
+        for app in apps:
+            app.kill()
+            app.wait()
 
 
 def test_a_running_channel_is_restarted(app, window):

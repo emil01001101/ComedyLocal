@@ -14,7 +14,7 @@ from ..db import Database
 from ..ffmpeg import Encoder, Tools, choose_encoder, spawn, terminate
 from ..ident import Ident
 from ..journal import Journal
-from ..library import Library, long_path
+from ..library import Library, ends_before, long_path
 from ..logo import Logo
 from ..schedule import Episode, Item, Schedule, number_text
 from ..subtitles import prepare, render
@@ -26,6 +26,7 @@ from .splicer import Run
 log = logging.getLogger(__name__)
 
 MAX_LAG = 10               # when the computer cannot keep up, jump instead of drifting away
+FIRST_LOOK = 4                  # seconds without a picture after which we look for the end of the file
 STALL_TIMEOUT = 20
 MAX_FAILURES = 3
 HEARTBEAT = 10
@@ -374,7 +375,7 @@ class Channel(Live):
         self.hls.expect(encoder.args(config.video) + [config.video.width, config.video.height])
         run = self.splicer.begin(position, start)
         pace: quality.Pace | None = quality.Pace(config.ffmpeg.buffer_seconds)
-        problem = None
+        problem, short, patience = None, False, FIRST_LOOK if position and not ident else STALL_TIMEOUT
         try:
             attached = ident                             # which has no subtitles
             while True:
@@ -382,9 +383,15 @@ class Channel(Live):
                     self.splicer.attach(preparation.result())
                     attached = True
                 try:
-                    async with asyncio.timeout(STALL_TIMEOUT):
+                    async with asyncio.timeout(patience):
                         data = await unless(interrupted, process.stdout.read(65536))
                 except TimeoutError:
+                    if patience < STALL_TIMEOUT:         # slow, or is there nothing to come?
+                        patience = STALL_TIMEOUT
+                        if not run.frames and await ends_before(self.tools, source, position):
+                            short = True
+                            break
+                        continue
                     problem = f"no output for {STALL_TIMEOUT} s"
                     break
                 if not data:
@@ -411,6 +418,16 @@ class Channel(Live):
         if self._reason or problem:
             return problem
         missing = end - self.head
+        reached = position + self.head - start
+        if missing > 2 and not ident and (
+                short or run.frames and await ends_before(self.tools, source, reached + 1)):
+            log.warning("%s: %s is incomplete, it ends %.0f s too early; moving on", self.id, name, missing)
+            self.journal.add(f"{_name(episode)} is an incomplete file, moving on", warning=True)
+            if run.frames:
+                self.library.shorten(episode, reached)
+            self.schedule.cut(item, self.head, self.head)
+            self.schedule.refresh(self.head)
+            return None
         details = "; ".join(errors) or "no message"
         if process.returncode and missing > 0.5:
             return f"exit code {process.returncode}: {details}"

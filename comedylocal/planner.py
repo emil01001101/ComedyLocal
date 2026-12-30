@@ -44,6 +44,7 @@ class Daily:
         turned = minutes[begin:] + minutes[:begin]
         self._passed = list(itertools.accumulate(turned, initial=0))
         self.total = self._passed[-1]
+        self.rule = f"{count} in {self.total} from {begin}"
         self._open = turned
         spread = self.total - min(SPREAD_MARGIN, self.total / 2)
         self._due = [(number + phase) * spread / count for number in range(count)]
@@ -189,14 +190,16 @@ class Planner:
         counts = {show: self.daily[show].count if show in self.daily else math.inf for show in shows}
         return {show for show in shows if counts[show] == max(counts.values())}
 
-    def _done(self, local: time.struct_time, minute: int, before: dict) -> dict[str, list[int]]:
-        """Show -> its day and how many episodes it has had. A rule that is new in the middle of
-        the day begins with the episode that is due now: those missed are not made up for."""
+    def _done(self, local: time.struct_time, minute: int, before: dict) -> dict[str, list]:
+        """Show -> its day, how many episodes it has had, and its rule. One that is new or different in the
+        middle of the day begins with the episode that is due now: those missed are not made up for."""
         done = {}
         for name, daily in self.daily.items():
             day = day_of(local, daily.begin)
-            known = before.get(name)
-            done[name] = list(known) if known and known[0] == day else [day, max(0, daily.wanted(minute) - 1)]
+            count, *rule = before[name][1:] if name in before and before[name][0] == day else (0,)
+            if rule != [daily.rule]:
+                count = max(count, daily.wanted(minute) - 1)
+            done[name] = [day, count, daily.rule]
         return done
 
     def fits(self, moment: float, state: dict, show: str) -> bool:

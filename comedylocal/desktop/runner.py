@@ -59,7 +59,9 @@ class Runner:
         log_file = log_to_file(Config(base_dir=places.home()))   # until the settings are known
         try:
             if self.connect:
-                self.connect(self._folders())
+                self._connect_first()
+                if self._stopping:
+                    return STOPPED
             config = load(self.config_file)
             self._note(None)                                     # whatever it was, it is corrected
             use_bundled_ffmpeg(config)
@@ -78,6 +80,13 @@ class Runner:
             return FAILED
         finally:
             self._close(log_file)
+
+    def _connect_first(self) -> None:
+        """A server that is switched off can take long to say nothing; stopping does not wait for it."""
+        work = threading.Thread(target=self.connect, args=(self._folders(),), daemon=True)
+        work.start()
+        while work.is_alive() and not self._stopping:
+            work.join(0.1)
 
     @staticmethod
     def _close(handler: logging.Handler | None) -> None:

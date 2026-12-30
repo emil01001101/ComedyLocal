@@ -32,11 +32,14 @@ class Window(QMainWindow):
         self.work = Work(self)
         self.busy = ""                       # what we are doing to the service
         self.asked_to_stop = False
+        self._failure = ""                   # of the last start or stop
         self.snapshot: status.Snapshot | None = None
         self.config = Config()
         self.editors: dict[tuple[str, str], Editor] = {}
         self._as_loaded: dict[tuple[str, str], Any] = {}
         self._folders_as_loaded: list[str] = []
+        self._text_as_loaded: str | None = None
+        self._unapplied = False              # changed by hand, and Windows does not know yet
         self._looking = False
         self._looks = 0
 
@@ -185,6 +188,7 @@ class Window(QMainWindow):
         def done(result: tuple[status.Snapshot, Any]) -> None:
             self._looking = False
             self.snapshot, health = result
+            self._follow_file()
             self.overview.show_snapshot(self.snapshot)
             if with_health:
                 self.overview.show_health(health)
@@ -212,6 +216,9 @@ class Window(QMainWindow):
             return
         self.busy = action
         self.asked_to_stop = action != "start"
+        if self._failure and self.notice_text.text() == self._failure:
+            self.notice.hide()
+        self._failure = ""
         self._show_busy()
 
         def done(_: Any = None) -> None:
@@ -221,7 +228,8 @@ class Window(QMainWindow):
 
         def failed(exc: Exception) -> None:
             done()
-            self.warn(str(exc))
+            self._failure = str(exc)
+            self.warn(self._failure)
 
         self.work.do(getattr(self.backend, action), done, failed)
 
@@ -238,10 +246,12 @@ class Window(QMainWindow):
 
     def load(self) -> None:
         """Show what is in config.toml."""
+        self._text_as_loaded = self._text()
         try:
             _, self.config, problems = self.backend.config()
+            self._unapplied = not problems and self.backend.unapplied(self.config)
         except ConfigError as exc:
-            self.config, problems = Config(), [str(exc)]
+            problems, self._unapplied = [str(exc)], False
         windows = self.backend.windows_settings()
         for name, value in form.read(self.config, windows).items():
             if name in self.editors:
@@ -252,6 +262,17 @@ class Window(QMainWindow):
         self._show_problems([p for p in problems if self.config.library.media_dirs or "media_dirs" not in p])
         self._show_base()
         self._changed()
+
+    def _text(self) -> str | None:
+        try:
+            return self.backend.text()
+        except ConfigError:
+            return None
+
+    def _follow_file(self) -> None:
+        """Somebody changed config.toml by hand: show that, unless there are changes here too."""
+        if not self.busy and not self.request().keys() - {"again"} and self._text() != self._text_as_loaded:
+            self.load()
 
     def _show_base(self) -> None:
         self.overview.show_addresses(channel_api.address(
@@ -267,22 +288,25 @@ class Window(QMainWindow):
         if self.folders.rows.values != self._folders_as_loaded:
             config.setdefault("library", {})["media_dirs"] = list(self.folders.rows.values)
         result = {"config": config, "windows": windows, "shares": dict(self.folders.accounts)}
-        return {key: value for key, value in result.items() if value}
+        return {key: value for key, value in (result | {"again": self._unapplied}).items() if value}
 
     def _changed(self) -> None:
         for editor in self.editors.values():
             if needs := editor.field.needs:
                 editor.setEnabled(self.editors[needs].value())
-        if not self.busy and self._as_loaded and self.request():
+        if not self.busy and self._as_loaded and (request := self.request()):
+            mine = bool(request.keys() - {"again"})
             viewers = self.snapshot.viewers if self.snapshot else 0
             people = "1 viewer has" if viewers == 1 else f"{viewers} viewers have"
-            self.bar_text.setText("Changes are not saved yet." + (
+            self.bar_text.setText((
+                "Changes are not saved yet." if mine else
+                "config.toml was changed by hand. Save, so that Windows allows the new port and folders.") + (
                 f" {people} to wait a few seconds while the channel restarts." if viewers else
                 " The channel restarts to use them." if self._running() else ""))
             self.save_button.setText("Save and restart" if self._running() else
                                      "Save and start" if self._first_time() else "Save")
             self.save_button.setEnabled(True)
-            self.discard.setEnabled(True)
+            self.discard.setEnabled(mine)
             self.bar.show()
         elif self.busy == "save":
             self.save_button.setEnabled(False)
@@ -302,8 +326,15 @@ class Window(QMainWindow):
         if self.busy or not request:
             return
         from . import changes
-        text = self.backend.config()[0]
-        problems = changes.check(changes.edit(text, request.get("config", {})), places.home())
+        try:
+            text = self.backend.text()
+            if folders := request.get("config", {}).get("library"):
+                there = changes.values(text, places.home())[0].library.media_dirs
+                folders["media_dirs"] = changes.merge(self._folders_as_loaded, folders["media_dirs"], there)
+            problems = changes.check(changes.edit(text, request.get("config", {})), places.home())
+        except ConfigError as exc:
+            self._show_problems([f"Nothing was saved. {exc}"])
+            return
         if "shares" in request or any(folder[:2] == "\\\\" for folder in self.folders.rows.values):
             # Perhaps only the service can see it, with the name and password given here.
             problems = [p for p in problems if "folder not found: \\\\" not in p]

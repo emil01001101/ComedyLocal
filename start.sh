@@ -146,7 +146,9 @@ app() {
 }
 
 uninstall_app() {
-    [ -x .venv/bin/python ] || fail "There is no app here."
+    if ! [ -x .venv/bin/python ] || ! .venv/bin/python -c "import tomlkit, PySide6" 2>/dev/null; then
+        fail "There is no app here."
+    fi
     .venv/bin/python -m comedylocal.desktop.app --quit 2>/dev/null || true
     .venv/bin/python -m comedylocal.desktop.linux uninstall
     echo "The app is removed from your desktop. The channel is not affected."

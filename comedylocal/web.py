@@ -326,7 +326,9 @@ def create_app(station: Station) -> FastAPI:
             if len(body) > MAX_BODY:
                 raise HTTPException(413, "Too much data")
         try:
-            return json.loads(body)
+            sent = json.loads(body)
+            json.dumps(sent, ensure_ascii=False).encode("utf-8")      # half a character cannot be stored
+            return sent
         except (ValueError, RecursionError):
             raise HTTPException(400, "Expected JSON") from None
 

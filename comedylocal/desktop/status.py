@@ -38,6 +38,8 @@ class Snapshot:
             return "Not installed"
         if self.service == "stopping":
             return "Stopping"
+        if self.service == "running" and not self.answer and self.problem:
+            return "No answer"
         return {ON_AIR: "On air", READY: "Running, nothing to show", WAITING: "Starting", OFF: "Off",
                 PROBLEM: "Cannot start", SETUP: "Add your folders"}[self.mood]
 

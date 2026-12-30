@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import tomlkit
+from tomlkit.exceptions import TOMLKitError
 
 from ..config import Config, ConfigError, _media_dirs, from_dict
 
 Changes = dict[str, dict[str, Any]]
+BROKEN = "config.toml is not valid: "       # nothing in it can be used until that is corrected
 
 
 def read(file: Path) -> str:
@@ -26,7 +28,7 @@ def values(text: str, base_dir: Path) -> tuple[Config, list[str]]:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        return Config(base_dir=base_dir), [f"config.toml is not valid: {exc}"]
+        return Config(base_dir=base_dir), [f"{BROKEN}{exc}"]
     try:
         return from_dict(data, base_dir), []
     except ConfigError as exc:
@@ -68,7 +70,10 @@ def _item(value: Any) -> Any:
 
 def edit(text: str, changes: Changes) -> str:
     """The text of config.toml with these values, and everything else as it was."""
-    document = tomlkit.parse(text)
+    try:
+        document = tomlkit.parse(text)
+    except TOMLKitError as exc:
+        raise ConfigError(f"{BROKEN}{exc}") from None
     for section, content in changes.items():
         if section not in document:
             document[section] = tomlkit.table()
@@ -78,6 +83,14 @@ def edit(text: str, changes: Changes) -> str:
                 table.pop("media_dir", None)               # its older name
             table[key] = _item(value)
     return tomlkit.dumps(document)
+
+
+def merge(before: list[str], mine: list[str], there: list[str]) -> list[str]:
+    """My changes to a list that somebody else changed meanwhile."""
+    if there == before:
+        return mine
+    kept = [entry for entry in there if entry in mine or entry not in before]
+    return kept + [entry for entry in mine if entry not in before and entry not in kept]
 
 
 def check(text: str, base_dir: Path) -> list[str]:

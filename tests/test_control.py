@@ -385,6 +385,7 @@ def test_settings_guide_and_health_over_http(tools, tmp_path, shows):  # noqa: F
             for body, code in (
                 (b"{", 400), (b"[" * 100_000, 400), (b"[]", 422), (b'{"server":{"port":1}}', 422),
                 (b"x" * 1_000_001, 413), (b'{"library":{"exclude":5}}', 422),
+                (b'{"schedule":{"\\ud800":1}}', 400),
                 ('{"library":{"exclude":["ȚARA & râsul"]}}'.encode(), 422),   # nothing would be left to air
             ):
                 response = await http.post("/api/settings", content=body, headers=own)

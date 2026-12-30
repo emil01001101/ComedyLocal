@@ -24,6 +24,7 @@ from conftest import make_clip, make_config, srt
     ("Show/Show.S01E05.The.Multi.Tool.720p.mkv", 1, 5, "The Multi Tool"),
     ("Show/Show S05E12 Dual Spires.mkv", 5, 12, "Dual Spires"),
     ("Show/Show S01E03 The Web.mkv", 1, 3, "The Web"),
+    ("Show/Show.S01E08 – Ziua întâi.mkv", 1, 8, "Ziua întâi"), ("Show/Show S01E09 — The End.mkv", 1, 9, "The End"),
     ("Show/Show.S01E04.PROPER.NF.WEB.h264-GRP.mkv", 1, 4, "Episode 4"),
     ("Show/Show.S01E06.Home.Dual.Audio.1080p.mkv", 1, 6, "Home"),
     ("Show/Sezonul 3/Episodul 7.avi", 3, 7, "Episode 7"),

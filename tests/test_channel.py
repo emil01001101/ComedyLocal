@@ -243,6 +243,27 @@ def test_a_file_that_always_fails_is_left_after_three_attempts(tools, tmp_path):
     scenario(tools, tmp_path, good.parent.parent, body)
 
 
+@pytest.mark.parametrize("joined", [0, 14])
+def test_an_incomplete_copy_is_aired_as_far_as_it_goes(tools, tmp_path, joined):
+    good = make_clip(tmp_path / "shows/B/S01E01.mkv", 20)
+    part = make_clip(tmp_path / "shows/A/S01E01.mkv", 20)
+    part.write_bytes(part.read_bytes()[:part.stat().st_size // 3])           # it still says 20 seconds
+
+    async def body(station, channel):
+        item = channel.schedule.at(time.time())
+        assert item.episode.series == "A" and item.duration == pytest.approx(20, abs=0.1)
+        channel.schedule.shift(time.time() - 1, -joined)
+        player = Player(channel)
+        await until(lambda: channel.on_air and channel.on_air.episode.series == "B" and player.received, 20)
+        assert channel.starts == 2                       # it was not tried again
+        assert "incomplete" in str(channel.journal.latest())
+        lengths = {i.episode.series: i.duration for i in channel.schedule.upcoming(time.time(), 6)}
+        assert lengths["B"] == pytest.approx(20, abs=0.1)
+        assert lengths["A"] < 15 or joined               # known from now on
+        await player.leave()
+    scenario(tools, tmp_path, good.parent.parent, body, schedule={"block_size": 1})
+
+
 def test_a_vanished_file_is_replaced_by_the_next(tools, tmp_path):
     for show in "AB":
         make_clip(tmp_path / f"shows/{show}/S01E01.mkv", 20)

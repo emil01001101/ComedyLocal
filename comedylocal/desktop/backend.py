@@ -33,6 +33,7 @@ class Backend:
 
     windows = True                         # offer what only exists there
     asks = "Windows asks for your permission."
+    _good: Config | None = None            # what the channel runs with while the file is being corrected
 
     def text(self) -> str:
         """Of config.toml."""
@@ -40,7 +41,14 @@ class Backend:
 
     def config(self) -> tuple[str, Config, list[str]]:
         text = self.text()
-        return text, *changes.values(text, places.home())
+        config, problems = changes.values(text, places.home())
+        if not (problems and problems[0].startswith(changes.BROKEN)):
+            self._good = config
+        return text, self._good or config, problems
+
+    def unapplied(self, config: Config) -> bool:
+        """Was something changed in the file by hand that needs more than a restart?"""
+        return False
 
     def windows_settings(self) -> dict[str, Any]:
         return places.windows_settings()
@@ -50,11 +58,15 @@ class Backend:
         try:
             _, config, problems = self.config()
             folders = len(config.library.media_dirs)
+            if problems and problems[0].startswith(changes.BROKEN):
+                folders = max(1, folders)            # nobody knows, but choosing them is not what helps
             if service in ("running", "starting"):
                 answer = channel_api.ask(config, "/api/status")
             problem = "\n".join(problems)
         except ConfigError as exc:
-            problem = str(exc)
+            problem, folders = str(exc), 1
+            if self._good and service in ("running", "starting"):
+                answer = channel_api.ask(self._good, "/api/status")
         try:
             problem = places.problem_file().read_text(encoding="utf-8") or problem
         except OSError:
@@ -123,6 +135,9 @@ class Backend:
 
 
 class WindowsBackend(Backend):  # pragma: no cover - Windows only
+    def unapplied(self, config: Config) -> bool:
+        return places.unapplied(config)
+
     def state(self) -> str:
         from . import control
         return control.state()

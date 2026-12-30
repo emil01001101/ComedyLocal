@@ -43,13 +43,25 @@ def test_the_identity_of_a_service():
 
 
 def test_windows_settings_survive_a_damaged_file(home):
-    usual = {"firewall": "private", "automatic": True, "servers": {}}
+    usual = {"firewall": "private", "automatic": True, "servers": {}, "applied": None}
     assert places.windows_settings() == usual
     for damaged in ("", "[1]", "nothing"):
         places.windows_file().write_text(damaged)
         assert places.windows_settings() == usual
     places.windows_file().write_text('{"automatic": false, "other": 1}')
     assert places.windows_settings() == usual | {"automatic": False}
+
+
+def test_a_port_or_folder_added_by_hand_is_noticed(home):
+    config_ = config.Config()
+    config_.library.media_dirs = ["/a"]
+    assert not places.unapplied(config_)                      # nothing is known yet
+    places.windows_file().write_text(json.dumps({"applied": places.applied(config_)}))
+    assert not places.unapplied(config_)
+    config_.library.media_dirs = ["/a", "/b"]
+    assert places.unapplied(config_)
+    config_.library.media_dirs, config_.server.port = [], 8400
+    assert places.unapplied(config_)
 
 
 # --- config.toml -----------------------------------------------------------------------------
@@ -93,6 +105,22 @@ def test_a_wrong_file_shows_what_can_be_read(changes, tmp_path):
     assert settings.video.fps == config.Config().video.fps
     _, problems = changes.values("[library\n", tmp_path)
     assert "not valid" in problems[0]
+
+
+def test_a_broken_file_is_not_changed(changes):
+    with pytest.raises(config.ConfigError, match="not valid.*line 2"):
+        changes.edit("[server]\noops oops\n", {"server": {"port": 1}})
+
+
+@pytest.mark.parametrize("mine, there, result", (
+    (["a", "c"], ["a"], ["a", "c"]),
+    (["a", "c"], ["a", "b"], ["a", "b", "c"]),                # both added one
+    ([], ["a", "b"], ["b"]),                                  # removed here, added there
+    (["a", "c"], [], ["c"]),
+    (["a", "b"], ["a", "b"], ["a", "b"]),
+))
+def test_two_people_change_the_folders(changes, mine, there, result):
+    assert changes.merge(["a"], mine, there) == result
 
 
 def test_writing_keeps_the_file_before(changes, tmp_path):
@@ -202,6 +230,20 @@ def test_wrong_settings_are_explained_and_not_tried_again(home):
     assert Runner(places.config_file(), connected.append).run() == NEEDS_CORRECTION
     assert "[server] port" in places.problem_file().read_text(encoding="utf-8")
     assert connected == [["/not here"]]                       # network folders come first
+
+
+def test_stopping_does_not_wait_for_a_silent_server(home):
+    write(home, library={"media_dirs": ["/not here"]})
+    asked, over = threading.Event(), threading.Event()
+    runner = Runner(places.config_file(), lambda _: (asked.set(), over.wait(20)))
+    codes = []
+    thread = threading.Thread(target=lambda: codes.append(runner.run()))
+    thread.start()
+    assert asked.wait(5)
+    runner.stop()
+    thread.join(5)
+    over.set()
+    assert codes == [STOPPED]
 
 
 def test_a_failure_is_tried_again(home, monkeypatch):

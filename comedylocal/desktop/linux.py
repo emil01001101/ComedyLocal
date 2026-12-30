@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import autostart
-from ..config import ConfigError, load
+from ..config import Config, ConfigError, load
 from . import changes, channel_api, places
 from .backend import Backend, BackendError, Cancelled
 from .status import Snapshot
@@ -51,6 +51,7 @@ def last_error(log: str) -> str:
 class LinuxBackend(Backend):
     windows = False
     asks = "The system may ask for your password."
+    _by_hand: Config | None = None         # of a channel in a terminal, if the file says otherwise by now
 
     def text(self) -> str:
         if not places.config_file().exists():
@@ -81,7 +82,7 @@ class LinuxBackend(Backend):
         look = super().look()
         if look.service == "stopped":
             try:                                                  # perhaps ./start.sh runs in a terminal
-                look.answer = channel_api.ask(self.config()[1], "/api/status")
+                look.answer = self._in_terminal()
             except ConfigError:
                 pass
             if look.answer:
@@ -124,8 +125,19 @@ class LinuxBackend(Backend):
         self._systemctl("restart")
 
     def _only_service(self) -> None:
-        if self.state() == "stopped" and channel_api.ask(self.config()[1], "/api/status"):
+        if self.state() == "stopped" and self._in_terminal():
             raise BackendError(BY_HAND)
+
+    def _in_terminal(self) -> dict[str, Any] | None:
+        """What a channel says that is not the service; its port may have been changed since it began."""
+        config = self.config()[1]
+        if answer := channel_api.ask(config, "/api/status"):
+            self._by_hand = config
+        elif self._by_hand:
+            answer = channel_api.ask(self._by_hand, "/api/status")
+            if not answer:
+                self._by_hand = None
+        return answer
 
     def _install(self) -> None:
         """The first start, or a new place for the data: what "./start.sh install-service" does."""
@@ -146,6 +158,8 @@ class LinuxBackend(Backend):
         if problems := changes.check(text, places.home()):
             raise BackendError("\n".join(problems))
         file = places.config_file()
+        if request.get("start") and self.state() == "stopped":
+            self._in_terminal()                                   # remembered with the port it has now
         try:
             changes.write(file, text)
         except OSError as exc:

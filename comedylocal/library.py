@@ -76,17 +76,18 @@ def locate(folders: list[Path], relative: str) -> Path:
     return files[0]
 
 
-def _storable(name: str) -> bool:
+def _storable(name: str, quiet: bool = False) -> bool:
     """File names that are not valid Unicode cannot be stored or displayed."""
     try:
         name.encode("utf-8")
         return True
     except UnicodeEncodeError:
-        log.warning("Skipping a file whose name is not valid Unicode: %r", name)
+        log.log(logging.DEBUG if quiet else logging.WARNING,
+                "Skipping a file whose name is not valid Unicode: %r", name)
         return False
 
 
-def _sidecars(path: Path, listing: dict[Path, list[os.DirEntry]]) -> list[dict]:
+def _sidecars(path: Path, listing: dict[Path, list[os.DirEntry]], quiet: bool) -> list[dict]:
     """External subtitles next to the episode or in its Subs/ folder."""
     result = []
     folders = [path.parent] + [
@@ -101,7 +102,7 @@ def _sidecars(path: Path, listing: dict[Path, list[os.DirEntry]]) -> list[dict]:
                 listing[folder] = []
         for entry in listing[folder]:
             stem, extension = os.path.splitext(entry.name)
-            if extension.lower() not in naming.SUBTITLE_EXTENSIONS or not _storable(stem):
+            if extension.lower() not in naming.SUBTITLE_EXTENSIONS or not _storable(stem, quiet):
                 continue
             match = naming.match_subtitle(path.stem, stem)
             if match is None:
@@ -170,7 +171,7 @@ def _walk(folder_of_shows: Path, include_specials: bool, quiet: bool) -> list[Fo
                 path = here / file
                 kind = naming.extra_kind(path.stem)
                 relative_text = str(path.relative_to(media_dir))
-                if kind == "extra" or not _storable(relative_text):
+                if kind == "extra" or not _storable(relative_text, quiet):
                     continue
                 relative = PurePosixPath(path.relative_to(media_dir).as_posix())
                 name = naming.parse_episode(relative)
@@ -180,7 +181,7 @@ def _walk(folder_of_shows: Path, include_specials: bool, quiet: bool) -> list[Fo
                     info = path.stat()
                 except OSError:
                     continue
-                sidecars = _sidecars(path, listing)
+                sidecars = _sidecars(path, listing, quiet)
                 stamps = "|".join(f"{s['file']}={s['stamp']}" for s in sidecars)
                 found.append(Found(
                     folder_of_shows, str(relative), show.name, name, f"{info.st_size}:{info.st_mtime_ns}|{stamps}",
@@ -267,6 +268,18 @@ async def probe(tools: Tools, path: Path) -> tuple[float, dict]:
         reason = (error.splitlines() or ["ffprobe failed"])[-1]
         raise ValueError(reason.replace(str(path), path.name))
     return parse_probe(json.loads(out))
+
+
+async def ends_before(tools: Tools, path: Path, position: float) -> bool:
+    """Is there no picture from ``position`` on? A copy that was interrupted still claims its full length."""
+    try:
+        code, out, _ = await run([
+            tools.ffmpeg, "-nostdin", "-v", "error", "-ss", f"{position:.3f}", "-i", str(path),
+            "-map", "0:V:0", "-frames:v", "1", "-f", "framecrc", "-",
+        ], 20)
+    except (OSError, ValueError):
+        return False
+    return code == 0 and all(line.startswith(b"#") for line in out.splitlines())
 
 
 class Library:
@@ -420,6 +433,10 @@ class Library:
             time.monotonic() - started,
         )
         return result
+
+    def shorten(self, episode: Episode, seconds: float) -> None:
+        """The file ends earlier than it claims. Kept until the file changes."""
+        self.db.execute("UPDATE episodes SET duration=? WHERE id=?", seconds, episode.id)
 
     async def mark_missing(self, episode: Episode) -> None:
         """A file is gone when it should be aired. Often the whole show is, so look at all of

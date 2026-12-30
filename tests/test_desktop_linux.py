@@ -149,6 +149,22 @@ def test_a_channel_started_in_a_terminal(computer, backend, monkeypatch):
     assert not computer.called()
 
 
+def test_another_port_while_it_runs_in_a_terminal(computer, backend, monkeypatch):
+    port = backend.config()[1].server.port
+    monkeypatch.setattr(channel_api, "ask", lambda config, *_: {"now": None} if config.server.port == port else None)
+    notes = backend.apply({"config": {"server": {"port": port + 1}}, "start": True})
+    assert "Ctrl+C" in notes[0] and not computer.called()
+    assert backend.config()[1].server.port == port + 1 and backend.look().service == "running"
+    monkeypatch.setattr(channel_api, "ask", lambda *_: None)
+    assert backend.look().service == "stopped"
+
+
+def test_a_broken_file_is_not_a_missing_folder(computer, backend):
+    places.config_file().write_text("[library\n", encoding="utf-8")
+    look = linux.LinuxBackend().look()
+    assert look.mood == "problem" and "line 1" in look.detail
+
+
 def test_only_what_exists_on_linux_is_offered():
     fields = {field.name for page in form.pages(False) for group in page.groups for field in group.fields}
     everything = {field.name for page in form.pages(True) for group in page.groups for field in group.fields}

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pywintypes
+import win32api
 import win32con
 import win32security
 import win32service
@@ -52,13 +53,33 @@ def _run(*command: str, may_fail: bool = False) -> None:
 
 def _prepare_home() -> None:
     home, data = places.home(), places.state_dir()
-    data.mkdir(parents=True, exist_ok=True)
+    if home.exists() and not _ours(home):
+        # Every user may create folders in ProgramData, and could have prepared this one, with
+        # settings that make the service run a program of theirs.
+        home.rename(home.with_name(f"{home.name}.old-{int(time.time())}"))
+    if not home.exists():
+        home.mkdir(mode=0o700)                           # closed from its first moment
+    data.mkdir(exist_ok=True)
     # Not inherited: otherwise every user could put files here that the service then trusts.
     _run(places.system_tool("icacls.exe"), str(home), "/inheritance:r", "/grant:r",
          f"*{SYSTEM}:(OI)(CI)F", f"*{ADMINISTRATORS}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX", "/Q")
     _allow_writing(data)
     if not places.config_file().exists():
         changes.write(places.config_file(), EXAMPLE.read_text(encoding="utf-8"))
+
+
+def _ours(home: Path) -> bool:
+    """Made by an administrator or Windows, and a real folder?"""
+    if home.is_symlink() or home.is_junction():
+        return False
+    owner = win32security.GetNamedSecurityInfo(
+        str(home), win32security.SE_FILE_OBJECT, win32security.OWNER_SECURITY_INFORMATION,
+    ).GetSecurityDescriptorOwner()
+    if win32security.ConvertSidToStringSid(owner) in (SYSTEM, ADMINISTRATORS):
+        return True
+    # Some computers give what an administrator makes to that person instead of the group.
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    return owner == win32security.GetTokenInformation(token, win32security.TokenUser)[0]
 
 
 def _allow_writing(folder: Path) -> None:
@@ -173,6 +194,15 @@ def _firewall(mode: str, port: int) -> None:
              "description=Televisions and players in the home network can open the channel")
 
 
+def _open_port(mode: str, port: int) -> list[str]:
+    """Where another program looks after the firewall, Windows' own may be switched off."""
+    try:
+        _firewall(mode, port)
+        return []
+    except ConfigError as exc:
+        return [f"The Windows firewall could not be set. If televisions cannot connect, allow port {port}. ({exc})"]
+
+
 # --- commands ------------------------------------------------------------------------------
 
 def install() -> None:
@@ -180,7 +210,9 @@ def install() -> None:
     settings = places.windows_settings()
     _register(settings["automatic"])
     config, problems = changes.values(changes.read(places.config_file()), places.home())
-    _firewall(settings["firewall"], config.server.port)
+    for note in _open_port(settings["firewall"], config.server.port) + _allow_reading(config.media_dirs):
+        log.warning("%s", note)
+    _remember(settings | {"applied": places.applied(config)})
     if not problems:                                     # an update: on air again at once
         control.start()
 
@@ -196,17 +228,43 @@ def uninstall() -> None:
 
 def apply(request: dict[str, Any]) -> list[str]:
     """Change what the app asks for; returns what did not work, in words."""
+    if not isinstance(request, dict) or not all(
+            isinstance(request.get(part, {}), dict) for part in ("config", "windows", "shares")) or not all(
+            isinstance(content, dict) for content in request.get("config", {}).values()):
+        raise ConfigError("The request is not one of this app")
+    settings = places.windows_settings()
+    chosen = settings | request.get("windows", {})
+    if chosen.keys() != settings.keys() or chosen["firewall"] not in FIREWALL or not isinstance(
+            chosen["automatic"], bool):
+        raise ConfigError("Unknown Windows setting")
     text = changes.read(places.config_file())
     wanted = changes.edit(text, request.get("config", {}))
-    if accounts := request.get("shares"):
-        servers = shares.save(accounts)
+    accounts, file = request.get("shares"), places.shares_file()
+    before = file.read_bytes() if file.exists() else b"{}"
+    try:
+        return _apply(request, text, wanted, chosen, accounts)
+    except _Refused:
+        if accounts:
+            file.write_bytes(before)
+        raise
+
+
+class _Refused(ConfigError):
+    """Before anything else was changed."""
+
+
+def _apply(request: dict[str, Any], text: str, wanted: str, chosen: dict[str, Any],
+           accounts: dict[str, Any] | None) -> list[str]:
+    if accounts:
+        places.shares_file().touch()                     # closed to others before anything is in it
         _run(places.system_tool("icacls.exe"), str(places.shares_file()), "/inheritance:r", "/grant:r",
              f"*{SYSTEM}:F", f"*{ADMINISTRATORS}:F", f"*{places.service_sid()}:R", "/Q")
+        chosen["servers"] = shares.save(accounts)
         folders = changes.values(wanted, places.home())[0].library.media_dirs
         shares.connect(folders)                          # or a folder there would seem to be missing
     config, problems = changes.values(wanted, places.home())
     if problems:
-        raise ConfigError("\n".join(problems))
+        raise _Refused("\n".join(problems))
     if wanted != text:
         changes.write(places.config_file(), wanted)
     notes = _allow_reading(config.media_dirs + [
@@ -215,18 +273,17 @@ def apply(request: dict[str, Any]) -> list[str]:
         config.data_dir.mkdir(parents=True, exist_ok=True)
         _allow_writing(config.data_dir)
 
-    settings = places.windows_settings()
-    chosen = settings | request.get("windows", {}) | ({"servers": servers} if accounts else {})
-    if chosen.keys() != settings.keys() or chosen["firewall"] not in FIREWALL or not isinstance(
-            chosen["automatic"], bool):
-        raise ConfigError("Unknown Windows setting")
-    _firewall(chosen["firewall"], config.server.port)
-    if chosen["automatic"] != settings["automatic"]:
+    notes += _open_port(chosen["firewall"], config.server.port)
+    if chosen["automatic"] != places.windows_settings()["automatic"]:
         _start_with_windows(chosen["automatic"])
-    places.windows_file().write_text(json.dumps(chosen), encoding="utf-8")
+    _remember(chosen | {"applied": places.applied(config)})
     if request.get("start"):
         control.restart()
     return notes
+
+
+def _remember(settings: dict[str, Any]) -> None:
+    places.windows_file().write_text(json.dumps(settings), encoding="utf-8")
 
 
 def _report(problem: str | None, notes: list[str]) -> None:
@@ -255,7 +312,8 @@ def main(arguments: list[str]) -> int:
         else:
             print(__doc__)
             return 2
-    except (ConfigError, control.ServiceError, OSError, ValueError, pywintypes.error) as exc:
+    except (ConfigError, control.ServiceError, OSError, ValueError, KeyError, TypeError,
+            pywintypes.error) as exc:
         log.error("%s", exc)
         _report(exc.strerror if isinstance(exc, pywintypes.error) else str(exc), notes)
         return 1

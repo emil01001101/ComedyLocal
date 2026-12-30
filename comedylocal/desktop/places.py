@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ..config import Config
 from ..ffmpeg import IS_WINDOWS
 
 SERVICE = "ComedyLocal"                    # the internal name; also of the firewall rule
@@ -61,12 +62,23 @@ def windows_file() -> Path:
 
 
 def windows_settings() -> dict[str, Any]:
-    known = {"firewall": "private", "automatic": True, "servers": {}}
+    known = {"firewall": "private", "automatic": True, "servers": {}, "applied": None}
     try:
         stored = json.loads(windows_file().read_text(encoding="utf-8"))
         return known | {key: stored[key] for key in known if key in stored}
     except (OSError, ValueError, TypeError):
         return known
+
+
+def applied(config: Config) -> dict[str, Any]:
+    """What the firewall and the permissions of folders were last set for."""
+    return {"port": config.server.port, "folders": config.library.media_dirs}
+
+
+def unapplied(config: Config) -> bool:
+    last = windows_settings()["applied"]
+    return bool(last) and (last["port"] != config.server.port
+                           or not set(config.library.media_dirs) <= set(last["folders"]))
 
 
 def result_file() -> Path:

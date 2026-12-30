@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -51,8 +52,29 @@ class Work(QObject):
         self._threads.shutdown(wait=False, cancel_futures=True)
 
 
+class Label(QLabel):
+    """Lets the long names of files and folders continue on the next line, which Qt does only at spaces."""
+
+    def __init__(self, text: str = ""):
+        super().__init__()
+        self._text = ""
+        self.setText(text)
+
+    def setText(self, text: str) -> None:
+        self._text = text
+        super().setText(re.sub(r"[^\s/-]{30,}", _breakable, text))
+
+    def text(self) -> str:
+        return self._text
+
+
+def _breakable(long: re.Match) -> str:
+    pieces = re.findall(r"[^\\_.]{1,30}[\\_.]*|[\\_.]+", long[0])
+    return "\u200b".join(pieces)                           # a space without width
+
+
 def label(text: str = "", name: str = "", wrap: bool = True) -> QLabel:
-    result = QLabel(text)
+    result = Label(text)
     result.setObjectName(name)
     result.setWordWrap(wrap)
     result.setTextFormat(Qt.TextFormat.PlainText)         # names of episodes are never markup
@@ -218,7 +240,8 @@ class Rows(QWidget):
             line.setContentsMargins(12, 4, 6, 4)
             line.setSpacing(2)
             text = label(self.names(value))
-            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            if QLabel.text(text) == text.text():             # otherwise the copy would not be exact
+                text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             line.addWidget(text, 1)
             for part in self.extra(value):
                 line.addWidget(part)

@@ -533,6 +533,19 @@ def test_one_episode_a_day_in_its_hours(tmp_path):
     assert [i.episode.series for i in others] == [("A", "B")[n // 4 % 2] for n in range(len(others))]
 
 
+@pytest.mark.parametrize("before, after", [(1, 10), (10, 1), (2, 40)])
+def test_a_rule_changed_during_the_day_is_not_made_up_for(tmp_path, before, after):
+    schedule, _ = make(tmp_path, {"A": 200, "R": 90}, rules=[rule("R", before)])
+    schedule.prepare(MIDNIGHT)
+    now = MIDNIGHT + 14 * HOUR
+    schedule.extend(now)
+    schedule.config.schedule.rules = [rule("R", after)]
+    schedule.prepare(now)
+    hours = begins(schedule, "R", 14.5, 24)
+    assert len(hours) <= after * 10 / 24 + 1
+    assert all(b - a > 0.8 * 24 / after - 0.4 for a, b in zip(hours, hours[1:]))
+
+
 def test_ten_episodes_a_day_are_spread_over_the_hours(tmp_path):
     schedule, _ = make(tmp_path, {"A": 200, "R": 90}, rules=[rule("R", 10, "08:00-23:00")])
     aired = through(schedule, 0, 48)

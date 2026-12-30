@@ -213,7 +213,7 @@ without touching the channel: `./start.sh uninstall-app`.
 
 ## Install on Windows
 
-Windows 11 or 10, 64-bit. Run **`ComedyLocal-Setup-1.1.0.exe`**. Python and FFmpeg are inside, and
+Windows 11 or 10, 64-bit. Run **`ComedyLocal-Setup-1.1.1.exe`**. Python and FFmpeg are inside, and
 nothing else is downloaded. Then choose the folders with your shows in the window that opens, and press
 *Save and start*.
 
