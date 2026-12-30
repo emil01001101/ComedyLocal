@@ -86,9 +86,16 @@
         <fieldset aria-describedby="prime-help">
           <legend>Prime time</legend>
           <p id="prime-help" class="quiet">Shows chosen here are aired only between these hours, and nothing else is aired then.
-            All the other shows fill the rest of the day as usual. An episode that has begun is never cut, so prime time
+            All the other shows fill the rest of the day as usual. An episode that has begun is not cut then, so prime time
             can begin and end a few minutes late. A number of episodes a day counts here too. The hours are those of the server's clock, which says <span id="clock"></span>.</p>
           <div id="prime"></div>
+        </fieldset>
+        <fieldset aria-describedby="off-air-help">
+          <legend>Hours without programme</legend>
+          <p id="off-air-help" class="quiet">Between these hours only the logo is on the screen, without sound. They come before
+            every other rule here, prime time included, and begin and end exactly by the server's clock: an episode that is
+            still running is cut, and aired again in full after them.</p>
+          <div id="off-air" class="prime"></div>
         </fieldset>
         <fieldset>
           <legend>Logo</legend>
@@ -115,7 +122,8 @@
           <button id="save" type="submit" class="primary">Save</button>
           <span id="saved" role="status"></span>
         </p>
-        <p class="quiet">Everybody sees the change: the logo and the announcement within seconds, the shows after the current episode.</p>
+        <p class="quiet">Everybody sees the change: the logo and the announcement within seconds, the shows after the current episode.
+          Hours without programme that have already begun start at once.</p>
       </form>
     </section>
 

@@ -65,7 +65,7 @@ rules = []
 [prime_time]
 # Up to three prime times: hours of the day, by this computer's clock, and the folder names of the
 # shows for them. These shows are aired only then, taking turns; all the others fill the rest of
-# the day. An episode that has begun is never cut, so prime time can begin and end a little late.
+# the day. An episode that has begun is not cut then, so prime time can begin and end a little late.
 # Example: hours_1 = "19:00-22:00" and shows_1 = ["Sample Show"]. Across midnight: "22:00-01:00".
 hours_1 = ""
 shows_1 = []
@@ -73,6 +73,13 @@ hours_2 = ""
 shows_2 = []
 hours_3 = ""
 shows_3 = []
+
+[off_air]
+# Hours without programme: only the logo is on the screen, without sound. Example: "00:00-06:00";
+# empty = there is always a programme. This comes before every other rule: prime time and the rules
+# of single shows count only outside these hours. They begin and end exactly by the clock: an
+# episode that is still running is cut, and aired again in full after them.
+hours = ""
 
 [logo]
 enabled = true

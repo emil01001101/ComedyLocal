@@ -16,7 +16,12 @@ episode begins, and single shows may have rules: see planner.py. For this the st
     source     what chose it: "" (the ordinary rotation), a prime time, "daily" or "any"
     days       show with a number of episodes a day -> its day, and how many it has had
     begun      show with only hours -> the last day on which it was aired in them
-    last       show of the last episode
+    last       show of the last episode, "" after the hours without programme
+
+The hours without programme come before every other rule: they begin and end exactly by the
+clock. They are an item without an episode (episode_id 0). An episode that is still running when
+they begin is cut there, and what is stored next to it is the state before it, so that it is aired
+again in full; that of the whole episode is kept in it as "again".
 
 The state reached after each item is stored next to it, so the future can be
 regenerated from any point without losing anybody's place. Positions are sort
@@ -35,7 +40,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import naming
+from . import naming, off_air
 from .config import Config
 from .db import Database
 from .planner import Planner
@@ -43,6 +48,7 @@ from .planner import Planner
 log = logging.getLogger(__name__)
 
 KEEP_HISTORY = 24 * 3600
+NO_PROGRAMME = "No programme"
 
 
 @dataclass
@@ -61,7 +67,7 @@ class Episode:
     @property
     def show(self) -> str:
         """The name for viewers; ``series`` is the folder, which identifies the show."""
-        return naming.show_title(self.series)
+        return naming.show_title(self.series) if self.path else NO_PROGRAMME
 
     @property
     def text(self) -> str:
@@ -75,11 +81,16 @@ class Episode:
 
     @classmethod
     def from_row(cls, row) -> "Episode":
+        if not row["episode_id"]:
+            return NOTHING
         return cls(
             row["episode_id"], row["path"], row["series"], row["season"], row["episode"],
             row["title"], json.loads(row["sort_key"]), row["file_duration"],
             json.loads(row["media"]), row["status"],
         )
+
+
+NOTHING = Episode(0, "", "", None, None, "", [], 0, {}, "ok")      # in the hours without programme
 
 
 def real_title(title: str, number: int | None) -> str:
@@ -100,10 +111,16 @@ class Item:
     duration: float
     episode: Episode
     lead: float = 0            # the ident comes first and takes this much of the duration
+    cut: bool = False          # the hours without programme begin before the end of the episode
 
     @property
     def end(self) -> float:
         return self.start + self.duration
+
+    @property
+    def off_air(self) -> bool:
+        """These are the hours without programme."""
+        return not self.episode.path
 
 
 @dataclass
@@ -182,9 +199,15 @@ class Rotation:
 
 _ITEM_SQL = """
 SELECT s.id, s.start, s.duration, s.lead, s.episode_id, e.path, e.series, e.season, e.episode, e.title,
-       e.sort_key, e.media, e.status, e.duration AS file_duration
-FROM schedule s JOIN episodes e ON e.id = s.episode_id
+       e.sort_key, e.media, e.status, e.duration AS file_duration, instr(s.state_after, '"again": {') AS cut
+FROM schedule s LEFT JOIN episodes e ON e.id = s.episode_id
+WHERE (e.id IS NOT NULL OR s.episode_id = 0) AND s.channel=? AND
 """
+
+
+def _place(state: dict) -> dict:
+    """The state from which the programme goes on after an item."""
+    return {key: value for key, value in state.items() if key != "again"}
 
 
 class Schedule:
@@ -242,6 +265,9 @@ class Schedule:
         fps = self.config.video.fps
         return max(1, math.floor(seconds * fps + 1e-6)) / fps
 
+    def _whole_length(self, item: Item) -> float:
+        return item.lead + self._airtime(item.episode.duration)
+
     def _lead(self, previous: str | None, show: str) -> float:
         """Seconds of ident before an episode of ``show`` that follows one of ``previous``."""
         if not self.ident_seconds or previous is None:
@@ -259,6 +285,8 @@ class Schedule:
             settings.append(slots)
         if options.rules:
             settings.append(options.rules)
+        if self.config.off_air.slot():
+            settings.append({"off_air": self.config.off_air.hours})
         return json.dumps(settings)
 
     def prepare(self, now: float) -> None:
@@ -283,11 +311,11 @@ class Schedule:
         if self.at(now) is None and self.upcoming(now, 1):
             self.refresh(now)                            # the clock was wrong: close the gap first
         with self.db.transaction():
+            ended = self._mind_the_hours(now)
             current = self.at(now)
-            if current is None:
+            if current is None and not ended:
                 return
-            row = self.db.one("SELECT state_after FROM schedule WHERE id=?", current.id)
-            state = json.loads(row["state_after"])
+            state = _place(self._stored(current)) if current else self.db.get_state(self.channel, "rotation", {})
             size = self.config.schedule.block_size
             more = size - (block_size or size)
 
@@ -296,7 +324,7 @@ class Schedule:
                 that follow it in the new order."""
                 show = own.get("current")
                 if show is not None:
-                    rotation.catalogue.setdefault(show, [current.episode])      # it may just have been excluded
+                    rotation.catalogue.setdefault(show, [])      # it may just have been excluded
                 queue = rotation.new_round(show)
                 if self.config.schedule.order != "random" and show in queue:
                     queue = queue[queue.index(show) + 1:]
@@ -305,9 +333,8 @@ class Schedule:
             prime = {key: again(rotations[key], own) for key, own in state.get("prime", {}).items()
                      if key in rotations}
             state = {**again(rotations[""], state), "prime": prime}
-            self.db.execute(
-                "DELETE FROM schedule WHERE channel=? AND start>?", self.channel, current.start
-            )
+            if current:
+                self.db.execute("DELETE FROM schedule WHERE channel=? AND start>?", self.channel, current.start)
             self.db.set_state(self.channel, "rotation", state)
 
     def reset_show(self, series: str, now: float) -> None:
@@ -320,6 +347,8 @@ class Schedule:
         first = next((i for i, e in enumerate(episodes) if e.season != 0), 0)
 
         def reset(state: dict) -> dict:
+            if "again" in state:
+                reset(state["again"])
             state.get("positions", {}).pop(series, None)
             if first:
                 state.setdefault("positions", {})[series] = episodes[first - 1].sort_key
@@ -328,8 +357,7 @@ class Schedule:
             current = self.at(now)
             state = self.db.get_state(self.channel, "rotation", {})
             if current is not None:
-                row = self.db.one("SELECT state_after FROM schedule WHERE id=?", current.id)
-                state = json.loads(row["state_after"])
+                state = _place(self._stored(current))
                 self.db.execute("DELETE FROM schedule WHERE channel=? AND start>?", self.channel, current.start)
             # Also in what has aired: a later change may go back to the state after one of those.
             for row in self.db.query("SELECT id, state_after FROM schedule WHERE channel=?", self.channel):
@@ -340,17 +368,102 @@ class Schedule:
 
     def _follow_the_clock(self, after: float, planner: Planner) -> None:
         """Times move (a skipped episode, another ident, the clock): plan again from the first
-        episode after ``after`` that no longer begins in the hours it was chosen for."""
-        if not self.config.prime_time.slots() and not self.config.schedule.rules:
+        item after ``after`` that is no longer in the hours it was chosen for."""
+        rules = bool(self.config.prime_time.slots() or self.config.schedule.rules)
+        if not rules and not self.config.off_air.slot():
             return
         for row in self.db.query(
-            "SELECT start, state_after FROM schedule WHERE channel=? AND start>? ORDER BY start, id",
-            self.channel, after,
+            "SELECT start, duration, episode_id, state_after FROM schedule WHERE channel=? AND start>?"
+            " ORDER BY start, id", self.channel, after,
         ):
             state = json.loads(row["state_after"])
-            if not planner.fits(row["start"], state, state.get("last", "")):
+            whole = state.get("again")
+            right = self._minds_the_hours(row, whole is not None)
+            if right and rules and row["episode_id"]:
+                state = whole or state
+                right = planner.fits(row["start"], state, state.get("last", ""))
+            if not right:
                 self._forget_from(row["start"])
                 return
+
+    # --- the hours without programme ---
+
+    def _hours_off(self, moment: float) -> off_air.Window | None:
+        """The hours without programme at that moment of the schedule, or else the next ones."""
+        slot = self.config.off_air.slot()
+        if slot is None:
+            return None
+        delay = self.delay()
+        begin, end = off_air.window(slot, moment + delay)
+        return off_air.Window(begin - delay, end - delay)
+
+    def _until(self, start: float, end: float) -> float:
+        """The length of the hours without programme: up to ``end``, and not a frame less."""
+        fps = self.config.video.fps
+        return max(1, math.ceil((end - start) * fps - 1e-3)) / fps
+
+    def _minds_the_hours(self, row, cut: bool) -> bool:
+        """Whether a stored item is still where the hours without programme want it."""
+        start, end, near = row["start"], row["start"] + row["duration"], off_air.TOLERANCE
+        hours = self._hours_off(start)
+        if not row["episode_id"]:
+            return hours is not None and start >= hours.begin - off_air.EARLY - near and abs(end - hours.end) < near
+        if hours is None:
+            return not cut
+        if off_air.includes(hours, start) or end > hours.begin + near:
+            return False
+        return not cut or end > hours.begin - near
+
+    def _mind_the_hours(self, now: float) -> bool:
+        """The same for the current item, whose end may still change: the hours are others, or times have
+        moved. True if it was changed; then everything after it is forgotten."""
+        item = self.at(now)
+        if item is None:
+            return False
+        hours, end = self._hours_off(now), item.end
+        if item.off_air:
+            if hours and now >= hours.begin - off_air.EARLY - off_air.TOLERANCE:
+                end = item.start + self._until(item.start, hours.end)
+            else:
+                end = now
+        elif self.delay() > 0:
+            return False                                 # frozen: what time it will be then is not known
+        else:
+            if item.cut:
+                end = item.start + self._whole_length(item)
+            if hours and end > hours.begin + off_air.TOLERANCE:
+                end = max(item.start + self._airtime(hours.begin - item.start), now)
+        if abs(end - item.end) < off_air.TOLERANCE:
+            return False
+        state = self._stored(item)
+        if not item.off_air:
+            whole = state.get("again", state)
+            before = self.db.one(
+                "SELECT state_after FROM schedule WHERE channel=? AND start<? ORDER BY start DESC, id DESC LIMIT 1",
+                self.channel, item.start)
+            state = whole
+            if end < item.start + self._whole_length(item) - off_air.TOLERANCE:
+                state = self._when_cut(item, whole, _place(json.loads(before["state_after"])) if before else {})
+        self.db.execute("DELETE FROM schedule WHERE channel=? AND start>?", self.channel, item.start)
+        if end - item.start < 0.04:
+            self.db.execute("DELETE FROM schedule WHERE id=?", item.id)
+        else:
+            self.db.execute("UPDATE schedule SET duration=?, state_after=? WHERE id=?",
+                            end - item.start, json.dumps(state), item.id)
+        self.db.set_state(self.channel, "rotation", _place(state))
+        return True
+
+    def _when_cut(self, item: Item, whole: dict, before: dict) -> dict:
+        """What to store next to an episode that the hours without programme cut. It is aired again after
+        them, unless it is longer than all the hours that have a programme."""
+        slot = self.config.off_air.slot()
+        possible = slot is not None and self._whole_length(item) <= 24 * 3600 - off_air.length(slot)
+        return {**(before if possible else whole), "again": whole}
+
+    def _stored(self, item: Item) -> dict:
+        return json.loads(self.db.one("SELECT state_after FROM schedule WHERE id=?", item.id)["state_after"])
+
+    # --- filling ---
 
     def _begun(self, now: float) -> float:
         """Whatever begins later than this may still change."""
@@ -363,7 +476,10 @@ class Schedule:
         if not planner.everything.catalogue:
             return 0
         with self.db.transaction():
-            self._follow_the_clock(self._begun(now) if after is None else after, planner)
+            if after is None:
+                self._mind_the_hours(now)
+                after = self._begun(now)
+            self._follow_the_clock(after, planner)
             return self._fill(now, planner)
 
     def _fill(self, now: float, planner: Planner) -> int:
@@ -377,30 +493,44 @@ class Schedule:
         state = self.db.get_state(self.channel, "rotation", {})
         added = 0
         while start < horizon:
-            previous = state.get("last", state.get("current"))
-            episode, state = planner.choose(start, state)
-            lead = self._lead(previous, episode.series)
-            duration = lead + self._airtime(episode.duration)
+            item, stored = self._next(start, state, planner)
             self.db.execute(
                 "INSERT INTO schedule(channel, start, duration, lead, episode_id, state_after)"
                 " VALUES(?,?,?,?,?,?)",
-                self.channel, start, duration, lead, episode.id, json.dumps(state),
+                self.channel, start, item.duration, item.lead, item.episode.id, json.dumps(stored),
             )
-            start += duration
+            state = _place(stored)
+            start += item.duration
             added += 1
         self.db.set_state(self.channel, "rotation", state)
+        # The last one that has ended stays however old it is: it tells where the current one began.
         self.db.execute(
-            "DELETE FROM schedule WHERE channel=? AND start+duration<?",
-            self.channel, now - KEEP_HISTORY,
+            "DELETE FROM schedule WHERE channel=? AND start+duration<?"
+            " AND start<(SELECT MAX(start) FROM schedule WHERE channel=? AND start+duration<=?)",
+            self.channel, now - KEEP_HISTORY, self.channel, now,
         )
         return added
+
+    def _next(self, start: float, state: dict, planner: Planner) -> tuple[Item, dict]:
+        """What begins at ``start``, and the state to store next to it."""
+        hours = self._hours_off(start)
+        if not off_air.includes(hours, start):
+            episode, after = planner.choose(start, state)
+            lead = self._lead(state.get("last", state.get("current")), episode.series)
+            item = Item(0, start, lead + self._airtime(episode.duration), episode, lead)
+            if hours is None or item.end <= hours.begin + off_air.TOLERANCE:
+                return item, after
+            if hours.begin - start >= off_air.EARLY:
+                item.duration = self._airtime(hours.begin - start)
+                return item, self._when_cut(item, after, state)
+        return Item(0, start, self._until(start, hours.end), NOTHING), {**state, "last": ""}
 
     # --- queries ---
 
     def _items(self, where: str, *args) -> list[Item]:
         return [
-            Item(row["id"], row["start"], row["duration"], Episode.from_row(row), row["lead"])
-            for row in self.db.query(f"{_ITEM_SQL} WHERE s.channel=? AND {where}", self.channel, *args)
+            Item(row["id"], row["start"], row["duration"], Episode.from_row(row), row["lead"], bool(row["cut"]))
+            for row in self.db.query(f"{_ITEM_SQL} {where}", self.channel, *args)
         ]
 
     def at(self, moment: float) -> Item | None:
@@ -438,6 +568,9 @@ class Schedule:
             current = self.at(now)
             previous = current.episode.series if current else None
             for item in self.upcoming(current.start if current else now - 0.002, 1_000_000):
+                if item.off_air:
+                    previous = ""
+                    continue
                 if item.episode.status != "ok":
                     # Everything from here on is planned again, not just taken out: otherwise the
                     # show's place would stay where the vanished episodes had already brought it.
@@ -446,6 +579,8 @@ class Schedule:
                     break
                 lead = item.lead if self.ident_seconds is None else self._lead(previous, item.episode.series)
                 duration = lead + self._airtime(item.episode.duration)
+                if item.cut:
+                    duration = min(duration, item.duration)
                 if abs(duration - item.duration) > 0.001 or abs(lead - item.lead) > 0.001:
                     self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?", duration, lead, item.id)
                 previous = item.episode.series
@@ -462,11 +597,12 @@ class Schedule:
             self.channel, start,
         )
         self.db.execute("DELETE FROM schedule WHERE channel=? AND start>=?", self.channel, start)
-        self.db.set_state(self.channel, "rotation", json.loads(before["state_after"]) if before else {})
+        self.db.set_state(self.channel, "rotation", _place(json.loads(before["state_after"])) if before else {})
 
     def cut(self, item: Item, moment: float, now: float) -> None:
         """End ``item`` at ``moment`` (skip, failure, vanished file); the rest moves up."""
         with self.db.transaction():
+            item = self.get(item.id) or item             # its end may have changed since it began
             moment = min(moment, item.end)
             if moment - item.start < 0.04:
                 self.db.execute("DELETE FROM schedule WHERE id=?", item.id)
@@ -475,6 +611,9 @@ class Schedule:
                 self.db.execute(
                     "UPDATE schedule SET duration=? WHERE id=?", moment - item.start, item.id
                 )
+                if item.cut:                             # it is over now, not to be aired again
+                    self.db.execute("UPDATE schedule SET state_after=? WHERE id=?",
+                                    json.dumps(self._stored(item)["again"]), item.id)
             cursor = moment
             for following in self.upcoming(item.start, 1_000_000):
                 self.db.execute("UPDATE schedule SET start=? WHERE id=?", cursor, following.id)
@@ -483,17 +622,17 @@ class Schedule:
 
     def set_lead(self, item: Item, seconds: float) -> None:
         """The ident before ``item`` is now this long (the file was replaced); the rest moves."""
-        with self.db.transaction():
-            self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?",
-                            item.duration - item.lead + seconds, seconds, item.id)
-            self._retime(item.start)
+        self._change_lead(item, seconds)
 
     def end_ident(self, item: Item, moment: float) -> None:
         """The ident before ``item`` ends at ``moment`` (it cannot be played); the rest moves up."""
-        lead = min(item.lead, max(0.0, moment - item.start))
+        self._change_lead(item, min(item.lead, max(0.0, moment - item.start)))
+
+    def _change_lead(self, item: Item, lead: float) -> None:
         with self.db.transaction():
-            self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?",
-                            item.duration - item.lead + lead, lead, item.id)
+            item = self.get(item.id) or item             # its end may have changed since it began
+            duration = item.duration if item.cut else item.duration - item.lead + lead
+            self.db.execute("UPDATE schedule SET duration=?, lead=? WHERE id=?", duration, lead, item.id)
             self._retime(item.start)
 
     def shift(self, since: float, delta: float) -> None:

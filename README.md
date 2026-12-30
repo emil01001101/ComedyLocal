@@ -204,7 +204,7 @@ without touching the channel: `./start.sh uninstall-app`.
 
 | | Linux with a desktop | Linux without one (a server) | Windows |
 | --- | --- | --- | --- |
-| The channel, the guide, prime time, timing of shows, web page | yes | yes | yes |
+| The channel, the guide, prime time, timing of shows, hours without programme, web page | yes | yes | yes |
 | A service that starts with the computer | systemd | systemd | Windows service |
 | Window and icon for the settings | `./start.sh app` | no: web page and `config.toml` | installed |
 | Firewall | [one command](#firewall) | [one command](#firewall) | done by the installation |
@@ -213,7 +213,7 @@ without touching the channel: `./start.sh uninstall-app`.
 
 ## Install on Windows
 
-Windows 11 or 10, 64-bit. Run **`ComedyLocal-Setup-1.1.1.exe`**. Python and FFmpeg are inside, and
+Windows 11 or 10, 64-bit. Run **`ComedyLocal-Setup-1.2.0.exe`**. Python and FFmpeg are inside, and
 nothing else is downloaded. Then choose the folders with your shows in the window that opens, and press
 *Save and start*.
 
@@ -423,8 +423,8 @@ begins, `enabled = false` never. If the file is missing or damaged, the channel 
 ## Settings
 
 **On the web page**, under *Channel settings*: which shows are on the channel, their order, how many
-episodes in a row, prime time, the logo, and the announcement of the next episode. Changes apply at once, for
-everybody, without a restart. The show on air always finishes its episode.
+episodes in a row, prime time, the hours without programme, the logo, and the announcement of the next episode. Changes apply at once, for
+everybody, without a restart. The show on air finishes its episode, unless hours without programme begin.
 
 **Reset progress**, beside each show, makes it start again from its first episode (season 1, episode 1), after a
 question to confirm it. The episode on air ends first. The other shows keep their place, and the change is saved at once.
@@ -434,11 +434,25 @@ question to confirm it. The episode on air ends first. The other shows keep thei
 - A show chosen for prime time is aired only then. If an interval has several shows, they take turns, with as many
   episodes in a row as set above.
 - All the other shows fill the rest of the day in the usual order, and go on after prime time where they were.
-- An episode is never cut: prime time begins with the first episode after its hour, and the last one that
+- Prime time does not cut an episode: it begins with the first episode after its hour, and the last one that
   begins in it is shown to its end. The guide has the exact times.
 - An interval may cross midnight (22:00–01:00), but intervals may not overlap. The same show can be in more than one.
 - The hours are those of the server's clock; the page shows it. After changing the computer's time zone, restart ComedyLocal.
 - If none of an interval's shows is available, the usual programme is aired. At least one show must stay out of prime time.
+
+**Hours without programme**: an interval, such as 00:00–06:00, in which only the logo is on the screen, in the middle
+and without sound.
+
+- They come before every other rule: prime time, the hours of single shows and their episodes a day count only
+  outside them. They may cross midnight.
+- They begin and end exactly by the server's clock. An episode that is still running is cut there, and aired again in full
+  after them. If less than five minutes are left before they begin, no new episode is started and the logo comes that
+  much earlier.
+- If they are set while they should already be running, the logo comes within seconds.
+- The logo is shown even if it is switched off in the corner of the picture. Without a usable logo file, the name of the
+  channel takes its place.
+- In the guide they are one entry, *No programme*. The stream goes on, so televisions stay connected; it needs far
+  less of the computer than an episode.
 
 **Timing of a single show**: under each show, *Timing* has two choices. Either may be left empty, and shows
 without them are aired as usual.
@@ -477,6 +491,7 @@ The ones you are most likely to want:
 | `[channel] idle_timeout` | `180` | Seconds without any viewer before FFmpeg stops |
 | `[schedule] block_size` | `4` | Consecutive episodes per show |
 | `[schedule] rules` | `[]` | Episodes a day and hours of single shows, as on the web page |
+| `[off_air] hours` | `""` | Hours without programme, such as `"00:00-06:00"`; as on the web page |
 | `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
 | `[video] adapt` | `true` | Lower the quality if the computer cannot keep up |

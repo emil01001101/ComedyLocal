@@ -1,6 +1,7 @@
 """Which show begins now: prime time, the rules of single shows, and the ordinary rotation.
 
-At every moment, in this order:
+The hours without programme come before all of this (see schedule.py): no show begins in them.
+At every other moment, in this order:
 
 1. In a prime time only its shows count, otherwise only the shows outside all prime times.
 2. A show with a number of episodes a day is aired when its next one is due. These are spread
@@ -100,15 +101,16 @@ class Planner:
                 self.slots.append(slot)
                 self.rotations[slot.key] = rotation([name for name in chosen if name not in limited])
 
-        minutes = range(MINUTES_A_DAY)
-        ordinary = [not any(slot.covers(minute) for slot in self.slots) for minute in minutes]
+        minutes, off_air = range(MINUTES_A_DAY), config.off_air.slot()
+        on_air = [not (off_air and off_air.covers(minute)) for minute in minutes]
+        ordinary = [on_air[minute] and not any(slot.covers(minute) for slot in self.slots) for minute in minutes]
         free = sorted((name for name in limited - prime if name not in self.hours), key=self.order.__getitem__)
         self.daily: dict[str, Daily] = {}
         for name in limited:
             count, phase = rules[naming.show_key(name)]["per_day"], 0.0
             if name in prime:
                 own = in_slots[naming.show_key(name)]
-                allowed = [any(slot.covers(minute) for slot in own) for minute in minutes]
+                allowed = [on_air[minute] and any(slot.covers(minute) for slot in own) for minute in minutes]
                 begin = min(slot.begin for slot in own)
             elif name in self.hours:
                 hours = self.hours[name]

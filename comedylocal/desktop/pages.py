@@ -154,7 +154,7 @@ class Overview(Page):
             following = answer["next"]
             self.next.setVisible(bool(following))
             if following:
-                self.next.setText(f"Next: {following['show']}, {status.episode_line(following)}")
+                self.next.setText("Next: " + ", ".join(filter(None, (following["show"], status.episode_line(following)))))
         library, work = answer["library"], answer["ffmpeg"]
         self.viewers.show_fact(str(look.viewers), "" if look.viewers else "The computer rests")
         episodes = "–" if library["episodes"] is None else f"{library['episodes']} episodes"

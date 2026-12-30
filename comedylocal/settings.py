@@ -20,6 +20,7 @@ CHANGEABLE = {
     "library": ("exclude",),
     "schedule": ("block_size", "order", "manual_order", "rules"),
     "prime_time": tuple(f"{name}_{key}" for key in PRIME_TIMES for name in ("hours", "shows")),
+    "off_air": ("hours",),
     "logo": ("enabled", "corner"),
     "banner": ("enabled", "text"),
 }

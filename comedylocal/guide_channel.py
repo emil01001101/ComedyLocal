@@ -8,7 +8,6 @@ these are repeated until the next page.
 from __future__ import annotations
 
 import asyncio
-import io
 import logging
 from collections import OrderedDict
 from datetime import datetime
@@ -18,16 +17,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .banner import fitted
 from .config import Config
-from .ffmpeg import candidates, run
+from .ffmpeg import candidates
 from .schedule import Item
-from .stream import ts
+from .stream import still, ts
 from .stream.channel import Channel
 from .stream.live import Live
 from .subtitles.render import BUNDLED_FONT
 
 log = logging.getLogger(__name__)
 
-CLIP_SECONDS = 2           # one key frame each, like the channel itself
 PAGE_SECONDS = 12
 ROWS = 9
 AHEAD = 8                  # an HLS player wants three segments before it starts
@@ -60,13 +58,13 @@ class GuideChannel(Live):
                 if not now - MAX_LAG < head < now + AHEAD + MAX_LAG:     # too slow, or the clock was changed
                     head = now
                 clip, page = await self._page(head, page)
-                for _ in range(PAGE_SECONDS // CLIP_SECONDS):
+                for _ in range(PAGE_SECONDS // still.SECONDS):
                     self.splicer.begin(0, head)
                     self.splicer.feed(clip)
                     self.splicer.end()
                     self.state = "running"
-                    head += CLIP_SECONDS
-                    await asyncio.sleep(max(0, min(head - self.clock() - AHEAD, CLIP_SECONDS)))
+                    head += still.SECONDS
+                    await asyncio.sleep(max(0, min(head - self.clock() - AHEAD, still.SECONDS)))
             except Exception as exc:
                 log.error("%s: the page cannot be made: %s", self.id, exc)
                 await asyncio.sleep(5)
@@ -92,24 +90,9 @@ class GuideChannel(Live):
         return self._clips[key], page + 1
 
     async def _encode(self, picture: Image.Image) -> bytes:
-        video, frames = self.config.video, self.config.video.fps * CLIP_SECONDS
-        image = io.BytesIO()
-        picture.save(image, "BMP")
+        video = self.config.video
         encoder = candidates("cpu", video)[0]        # so little work that the graphics card is not needed
-        code, clip, error = await run([
-            self.channel.tools.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
-            "-f", "image2pipe", "-c:v", "bmp", "-framerate", str(video.fps), "-i", "pipe:0",
-            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-vf", f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,loop=loop=-1:size=1,"
-                   f"setpts=N/{video.fps}/TB,"
-                   "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
-            "-map", "0:v", "-map", "1:a", *encoder.args(video),
-            "-frames:v", str(frames), "-c:a", "aac", "-b:a", "64k", "-t", str(CLIP_SECONDS),
-            "-pes_payload_size", "0", "-f", "mpegts", "pipe:1",
-        ], 60, image.getvalue())
-        if code or not clip:
-            raise RuntimeError(f"FFmpeg: {error or 'no output'}")
-        return clip
+        return await still.encode(self.channel.tools, video, encoder, picture, video.fps * still.SECONDS)
 
 
 def draw(

@@ -132,7 +132,7 @@ def describe(channel: Channel, item: Item | None) -> dict | None:
         return [{"code": code, "name": languages.display_name(code)} for code in codes]
 
     return {
-        "show": episode.show, "season": episode.season, "episode": episode.number,
+        "off_air": item.off_air, "show": episode.show, "season": episode.season, "episode": episode.number,
         "number": number_text(episode), "title": real_title(episode.title, episode.number),
         "start": round(item.start + delay, 3), "end": round(item.end + delay, 3),
         "audio": names(episode.media.get("audio", []), audio.untagged_language),
@@ -263,6 +263,7 @@ def create_app(station: Station) -> FastAPI:
         until = max(midnight.timestamp() - selected.delay(), present + 4 * 3600)
         result, base = station.library.last_result, base_url(request)
         quality, _, lowered = selected.quality()
+        sending = selected.process is not None or selected.off_air
         return JSONResponse({
             "channel": {
                 "id": selected.id, "name": selected.name, "mode": selected.config.channel.mode,
@@ -282,11 +283,11 @@ def create_app(station: Station) -> FastAPI:
                 "hls": selected.viewer_count - len(selected.viewers),
             },
             "ffmpeg": {
-                "state": selected.state, "running": selected.process is not None,
+                "state": selected.state, "running": sending,
                 "starts": selected.starts, "encoder": selected.encoder.codec, "version": station.tools.version,
                 "width": quality.video.width, "height": quality.video.height, "lowered": lowered,
                 # Seconds of programme ready in advance; it shrinks if the computer is too slow.
-                "ahead": round(selected.head - selected.clock(), 1) if selected.process and selected.head else None,
+                "ahead": round(selected.head - selected.clock(), 1) if sending and selected.head else None,
             },
             "started": station.started_at,
             "library": {
@@ -345,7 +346,9 @@ def create_app(station: Station) -> FastAPI:
                 raise HTTPException(422, "At least one show must stay on the channel")
             slots = planned.prime_time.slots()
             prime = {naming.show_key(name) for slot in slots for name in slot.shows}
-            all_day = all(any(slot.covers(minute) for slot in slots) for minute in range(MINUTES_A_DAY))
+            off_air = planned.off_air.slot()
+            covered = [*slots, off_air] if off_air else slots
+            all_day = all(any(slot.covers(minute) for slot in covered) for minute in range(MINUTES_A_DAY))
             if shows and slots and shows - excluded <= prime and not all_day:
                 raise HTTPException(422, "At least one show must stay out of prime time, for the rest of the day")
             station.change_settings(changes)
@@ -383,8 +386,13 @@ def create_app(station: Station) -> FastAPI:
     @app.post("/api/next", status_code=202)
     async def next_episode(request: Request, channel: str | None = None) -> dict:
         only_from_our_page(request)
-        if chosen(channel).skip():
+        selected = chosen(channel)
+        if selected.skip():
             return {"message": "Moving on to the next episode"}
+        now = selected.schedule.at(selected.present())
+        if now and now.off_air:
+            end = datetime.fromtimestamp(now.end + selected.delay())
+            return {"message": f"There is no programme until {end:%H:%M}"}
         return {"message": "An episode change is already on its way"}
 
     # --- web page: a fixed list of files ---

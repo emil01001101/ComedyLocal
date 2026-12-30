@@ -103,8 +103,8 @@ PAGES = (
             Field("guide", "channel", "Add a second channel with the guide",
                   "A page with what is on now and next, for televisions without a programme guide."),
         )),
-    ), "Show order, the timing of single shows, prime time, the corner of the logo and the text of the note are on "
-       "the web page of the channel, where they change without a restart."),
+    ), "Show order, the timing of single shows, prime time, the hours without programme, the corner of the logo "
+       "and the text of the note are on the web page of the channel, where they change without a restart."),
     Page("picture", "Picture & sound", (
         Group("Picture", (
             Field("video", "size", "Size", "Larger files are made smaller, never the other way round.", CHOICE, (

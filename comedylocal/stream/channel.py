@@ -11,14 +11,14 @@ from typing import Callable
 from ..banner import Banner, windows
 from ..config import Config
 from ..db import Database
-from ..ffmpeg import Encoder, Tools, choose_encoder, spawn, terminate
+from ..ffmpeg import Encoder, Tools, candidates, choose_encoder, spawn, terminate
 from ..ident import Ident
 from ..journal import Journal
 from ..library import Library, ends_before, long_path
 from ..logo import Logo
 from ..schedule import Episode, Item, Schedule, number_text
 from ..subtitles import prepare, render
-from . import command, quality, ts
+from . import command, quality, still, ts
 from .eit import Guide
 from .live import Live, unless
 from .splicer import Run
@@ -56,6 +56,9 @@ class Channel(Live):
         self.starts = 0                                      # FFmpeg processes started so far
         self.process: asyncio.subprocess.Process | None = None
         self.on_air: Item | None = None
+        self.off_air = False                                 # the logo of the hours without programme is sent
+        self._ends = 0.0                                     # where the FFmpeg process on air will stop
+        self._stills: dict[tuple, bytes] = {}                # encoded pictures of the logo
         self.head: float | None = None                       # schedule time produced so far
         self._interruption = asyncio.Event()                 # ends the FFmpeg process on air...
         self._reason = ""                                    # ...to "skip" the episode or to "restart" it here
@@ -165,7 +168,13 @@ class Channel(Live):
 
     def _keep_picture_right(self) -> None:
         """The logo and the banner are part of the picture FFmpeg is already making: if
-        they are no longer right, it is started again at the same place."""
+        they are no longer right, it is started again at the same place. The same if the
+        hours without programme now begin before the end of what it makes."""
+        if self.process is not None and self.head is not None and self.head < self._ends - 0.1:
+            item = self.schedule.at(self.head)
+            if item is None or self.on_air is None or item.id != self.on_air.id or item.end < self._ends - 0.1:
+                self._interrupt("restart")
+                return
         if self._announced is None or self.head is None:
             return
         item, announced = self._announced
@@ -215,22 +224,25 @@ class Channel(Live):
             self.db.set_state(self.id, "paused_at", self._last_viewer_wall)
             self.db.set_state(self.id, "watched_until", None)
         self.head, self.on_air, self._announced = None, None, None
+        self.off_air = False
+        self._stills.clear()
 
     async def close(self) -> None:
         await super().close()
         await self.preparer.close()
 
     def skip(self) -> bool:
-        """Go on with the next episode. False if a change is already under way."""
+        """Go on with the next episode. False if a change is already under way, or if there
+        is no programme at this hour."""
         if self._task is None or self.head is None or self.on_air is None:
             moment = self.present()
             item = self.schedule.at(moment)
-            if item is None:
+            if item is None or item.off_air:
                 return False
             self.schedule.cut(item, moment, moment)
             return True
         visible = self.schedule.at(self.clock())
-        if self._reason == "skip" or visible is None or visible.id != self.on_air.id:
+        if self._reason == "skip" or visible is None or visible.off_air or visible.id != self.on_air.id:
             return False
         self._interrupt("skip")
         return True
@@ -260,6 +272,13 @@ class Channel(Live):
                     await asyncio.sleep(0.2 if self.library.scanning else 2)
                     # The first schedule begins after the scan, so later than this moment.
                     self.head = self.clock()
+                    continue
+                self.off_air = item.off_air
+                if item.off_air:
+                    await self._air_logo(item)
+                    self._interrupted()                  # everything is read afresh all the time
+                    if self.head >= item.end:
+                        self.schedule.extend(self.head)
                     continue
                 source = await asyncio.to_thread(self.library.path_of, item.episode.path)
                 if not await asyncio.to_thread(long_path(source).is_file):
@@ -315,6 +334,49 @@ class Channel(Live):
                 log.exception("%s: unexpected error, trying again", self.id)
                 await asyncio.sleep(2)
 
+    async def _air_logo(self, item: Item) -> None:
+        """Send the next two seconds of the hours without programme."""
+        frame = 1 / self.config.video.fps
+        frames = min(round((item.end - self.head) / frame), round(still.SECONDS / frame))
+        if frames < 1:
+            self.head = item.end + 0.001
+            return
+        self.on_air, self._announced = item, None
+        config, encoder, _ = self.quality()
+        clip, encoder = await self._still(config, encoder, frames)
+        self.hls.expect(encoder.args(config.video) + [config.video.width, config.video.height])
+        self.splicer.begin(0, self.head)
+        self.splicer.feed(clip)
+        self.splicer.end()
+        self.state = "running"
+        self.head += frames * frame
+        if abs(item.end - self.head) < frame:
+            self.head = item.end
+        ahead = self.head - self.clock() - self.config.ffmpeg.buffer_seconds
+        await asyncio.sleep(max(0, min(ahead, still.SECONDS)))
+
+    async def _still(self, config: Config, encoder: Encoder, frames: int) -> tuple[bytes, Encoder]:
+        """The logo as a piece of the stream, encoded like the episodes, and the encoder that could do it."""
+        video, key = config.video, (*self.logo.version(), repr(config.video), repr(encoder), frames)
+        spare = candidates("cpu", video)[0]
+        if key in self._stills:
+            return self._stills[key], encoder
+        if ("spare", *key) in self._stills:
+            return self._stills["spare", *key], spare
+        picture = await asyncio.to_thread(self.logo.screen, video, self.name)
+        tracks, kbps = len(self.config.audio.languages), self.config.audio.bitrate_kbps
+        while len(self._stills) >= 4:
+            del self._stills[next(iter(self._stills))]
+        try:
+            self._stills[key] = clip = await still.encode(self.tools, video, encoder, picture, frames, tracks, kbps)
+            return clip, encoder
+        except RuntimeError as exc:
+            if encoder.kind == "cpu":
+                raise
+            log.warning("%s: %s cannot encode the logo, the processor does it: %s", self.id, encoder.codec, exc)
+        self._stills["spare", *key] = clip = await still.encode(self.tools, video, spare, picture, frames, tracks, kbps)
+        return clip, spare
+
     async def _air(self, item: Item, source: Path, ident: bool) -> str | None:
         """Send (the rest of) one episode, or of the ident before it; returns what went wrong, if anything."""
         start = self.head
@@ -346,14 +408,15 @@ class Channel(Live):
         preparation = self.preparer.start(episode)
         following = self.schedule.upcoming(item.start, 2)
         for later in following:
-            self.preparer.start(later.episode)
+            if not later.off_air:
+                self.preparer.start(later.episode)
         self._drawn = self._picture_settings()
         self._announced = (item, following[0].episode.id) if following and not ident else None
         burn = logo = banner = None
         if not ident:                                    # the ident is shown as it is
             burn = await self._burn(episode, position, preparation)
             logo = await asyncio.to_thread(self.logo.overlay, config.video)
-            if following:
+            if following and not following[0].off_air:
                 banner = await asyncio.to_thread(
                     self.banner.overlay, item, following[0].episode, position, config, logo)
         burst = self.config.ffmpeg.buffer_seconds + self.clock() - start
@@ -362,7 +425,7 @@ class Channel(Live):
             position, remaining, burst, logo, burn, banner,
         )
         log.info("%s: %s from %.1f s", self.id, name, position)
-        self.on_air = item
+        self.on_air, self._ends = item, end
         process = await spawn(
             args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

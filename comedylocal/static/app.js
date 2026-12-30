@@ -40,7 +40,7 @@ function show() {
   text("now-show", now ? now.show : library.scanning ? "Scanning the library…" : "Nothing to air yet");
   text("now-episode", episodeText(now));
   text("now-time", now ? `${time(now.start)}–${time(now.end)}` : "");
-  text("now-tracks", now ? trackText(now) : "");
+  text("now-tracks", now && !now.off_air ? trackText(now) : "");
   $("progress").hidden = !now;
   text("next-show", next ? `${time(next.start)} ${next.show}` : "–");
   text("next-episode", episodeText(next));
@@ -197,7 +197,7 @@ let absent = { exclude: [], manual_order: [], rules: [] }; // chosen earlier, fo
 const PRIME_TIMES = [1, 2, 3];
 
 function showSettings({ shows, settings }) {
-  const { library, schedule, prime_time: prime, logo, banner } = settings;
+  const { library, schedule, prime_time: prime, off_air: offAir, logo, banner } = settings;
   const known = new Set(shows.map((show) => sameName(show.name)));
   const missing = (names) => names.filter((name) => !known.has(sameName(name)));
   absent = { exclude: missing(library.exclude), manual_order: missing(schedule.manual_order) };
@@ -214,6 +214,7 @@ function showSettings({ shows, settings }) {
 
   $("shows").replaceChildren(...sorted.map(([show]) => showRow(show, primeHours(show, prime), rules.get(sameName(show.name)))));
   $("prime").replaceChildren(...PRIME_TIMES.map((n) => primeTime(n, prime, shows)));
+  $("off-air").replaceChildren(...withHours("off-air", "Have hours without programme", "The hours", offAir.hours));
   document.querySelector(`input[name=order][value=${schedule.order}]`).checked = true;
   $("block").value = schedule.block_size;
   $("logo-on").checked = logo.enabled;
@@ -240,39 +241,61 @@ function choice(name, value, checked, ...content) {
   return label;
 }
 
-function primeTime(n, prime, shows) {
-  const group = document.createElement("div");
-  group.className = "prime";
-  const hours = prime[`hours_${n}`];
-  const chosen = new Set(prime[`shows_${n}`].map(sameName));
-  const use = choice(`prime-${n}`, "on", Boolean(hours), `Prime time ${n}`);
+/** A checkbox and, while it is checked, two times (and more). */
+function withHours(name, title, description, hours, ...more) {
+  const use = choice(name, "on", Boolean(hours), title);
   const details = document.createElement("fieldset");
   const legend = document.createElement("legend");
   legend.className = "visually-hidden";
-  legend.textContent = `Prime time ${n}: hours and shows`;
+  legend.textContent = description;
   const times = document.createElement("p");
   times.className = "field";
   const [from = "", until = ""] = hours.split("-");
   for (const [word, value] of [["From", from], ["Until", until]]) {
     const label = document.createElement("label");
     const input = document.createElement("input");
-    Object.assign(input, { type: "time", id: `prime-${n}-${word.toLowerCase()}`, name: `prime-${n}-${word.toLowerCase()}`, value, required: true });
+    Object.assign(input, { type: "time", id: `${name}-${word.toLowerCase()}`, name: `${name}-${word.toLowerCase()}`, value, required: true });
     label.htmlFor = input.id;
     label.textContent = word;
     const pair = document.createElement("span"); // stays on one line on a phone
     pair.append(label, input);
     times.append(pair);
   }
-  const list = document.createElement("div");
-  list.className = "prime-shows";
-  list.append(...shows.map((show) => choice(`prime-${n}-show`, show.name, chosen.has(sameName(show.name)), show.title)));
-  details.append(legend, times, list);
-  // Disabled fields are not checked by the browser, so an unused prime time never blocks Save.
+  details.append(legend, times, ...more);
+  // Disabled fields are not checked by the browser, so hours that are not used never block Save.
   const follow = () => { details.hidden = details.disabled = !use.firstChild.checked; };
   use.firstChild.addEventListener("change", follow);
   follow();
-  group.append(use, details);
+  return [use, details];
+}
+
+function primeTime(n, prime, shows) {
+  const group = document.createElement("div");
+  group.className = "prime";
+  const chosen = new Set(prime[`shows_${n}`].map(sameName));
+  const list = document.createElement("div");
+  list.className = "prime-shows";
+  list.append(...shows.map((show) => choice(`prime-${n}-show`, show.name, chosen.has(sameName(show.name)), show.title)));
+  group.append(...withHours(`prime-${n}`, `Prime time ${n}`, `Prime time ${n}: hours and shows`, prime[`hours_${n}`], list));
   return group;
+}
+
+/** The two times that are chosen, "" if their checkbox is not. */
+function chosenHours(name) {
+  return document.querySelector(`input[name=${name}]`).checked ? `${$(`${name}-from`).value}-${$(`${name}-until`).value}` : "";
+}
+
+/** The hours without programme; null, after telling why, if they are not an interval. */
+function chosenOffAir() {
+  const hours = chosenHours("off-air");
+  const [from, until] = $("off-air").querySelectorAll("input[type=time]");
+  if (hours && from.value === until.value) {
+    until.setCustomValidity("Choose a different time for the end");
+    until.setAttribute("aria-invalid", "true");
+    until.reportValidity();
+    return null;
+  }
+  return { hours };
 }
 
 /** What is chosen in the form; null, after telling why, if a prime time has no show. */
@@ -287,7 +310,7 @@ function chosenPrimeTimes() {
       boxes[0].reportValidity();
       return null;
     }
-    values[`hours_${n}`] = used ? `${$(`prime-${n}-from`).value}-${$(`prime-${n}-until`).value}` : "";
+    values[`hours_${n}`] = chosenHours(`prime-${n}`);
     values[`shows_${n}`] = names;
   }
   return values;
@@ -405,12 +428,17 @@ $("settings").addEventListener("input", () => {
   edited = true;
   showMoving();
   for (const box of $("prime").querySelectorAll("input[type=checkbox]")) box.setCustomValidity("");
+  for (const input of $("off-air").querySelectorAll("input[type=time]")) {
+    input.setCustomValidity("");
+    input.removeAttribute("aria-invalid");
+  }
 });
 
 $("settings").addEventListener("submit", async (event) => {
   event.preventDefault();
   const prime = chosenPrimeTimes();
-  if (!prime) return;
+  const offAir = prime && chosenOffAir();
+  if (!offAir) return;
   const boxes = [...$("shows").querySelectorAll("input[type=checkbox]")];
   const rules = [...$("shows").querySelectorAll(".timing")].map((details) => details.rule())
     .filter((rule) => rule.per_day || rule.hours);
@@ -419,6 +447,7 @@ $("settings").addEventListener("submit", async (event) => {
     library: { exclude: [...boxes.filter((box) => !box.checked).map((box) => box.value), ...absent.exclude] },
     schedule: { block_size: Number($("block").value), order, rules: [...rules, ...absent.rules] },
     prime_time: prime,
+    off_air: offAir,
     logo: { enabled: $("logo-on").checked, corner: $("corner").value },
     banner: { enabled: $("banner-on").checked, text: $("banner-text").value.trim() },
   };

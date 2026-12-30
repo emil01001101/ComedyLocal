@@ -78,7 +78,7 @@ class Guide:
         name = _text(item.episode.line, 240)         # all of it: receivers list only the names
         short = self.language.encode() + bytes((len(name),)) + name + b"\0"
         # short event descriptor, then content descriptor: comedy
-        descriptors = b"\x4d" + bytes((len(short),)) + short + b"\x54\x02\x14\x00"
+        descriptors = b"\x4d" + bytes((len(short),)) + short + (b"" if item.off_air else b"\x54\x02\x14\x00")
         return (
             (item.id & 0xFFFF).to_bytes(2, "big") + _moment(start) + _clock(max(1, round(item.end) - start))
             + (status << 13 | len(descriptors)).to_bytes(2, "big") + descriptors

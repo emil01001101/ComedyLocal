@@ -114,6 +114,16 @@ class PrimeTimeConfig:
 
 
 @dataclass
+class OffAirConfig:
+    hours: str = ""
+
+    def slot(self) -> Slot | None:
+        """The hours without programme, if there are any."""
+        hours = parse_hours(self.hours)
+        return Slot("", *hours, []) if hours else None
+
+
+@dataclass
 class LogoConfig:
     enabled: bool = True
     file: str = "assets/logo.png"
@@ -192,6 +202,7 @@ class Config:
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     prime_time: PrimeTimeConfig = field(default_factory=PrimeTimeConfig)
+    off_air: OffAirConfig = field(default_factory=OffAirConfig)
     logo: LogoConfig = field(default_factory=LogoConfig)
     banner: BannerConfig = field(default_factory=BannerConfig)
     ident: IdentConfig = field(default_factory=IdentConfig)
@@ -417,6 +428,11 @@ def validate(config: Config, errors: list[str]) -> None:
             own = Slot("", *hours, [])
             if all(any(slot.covers(minute) for slot in slots) for minute in range(MINUTES_A_DAY) if own.covers(minute)):
                 errors.append(f'[schedule] rules, "{rule["show"]}": all its hours are prime time, which has other shows')
+
+    if hours := parse_hours(config.off_air.hours):
+        config.off_air.hours = write_hours(hours)
+    elif config.off_air.hours:
+        errors.append(f'[off_air] hours: write the hours as "00:00-06:00", got "{config.off_air.hours}"')
 
     one_of("[logo] corner", config.logo.corner, CORNERS)
     between("[logo] size_percent", config.logo.size_percent, 1, 50)

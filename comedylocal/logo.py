@@ -7,12 +7,14 @@ import json
 import logging
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from .config import Config, LogoConfig, VideoConfig
 from .stream.command import Overlay
+from .subtitles.render import BUNDLED_FONT
 
 log = logging.getLogger(__name__)
+BACKGROUND, CREAM = (16, 21, 32), (247, 243, 235)      # the logo is made for this dark blue
 DEFAULT = Path(__file__).parents[1] / "assets" / "logo.png"
 
 
@@ -50,6 +52,33 @@ class Logo:
             return None
         self._warned = None
         return overlay
+
+    def screen(self, video: VideoConfig, name: str) -> Image.Image:
+        """The whole picture for the hours without programme: the logo in the middle and nothing else.
+        If there is no usable one, the ``name`` of the channel."""
+        picture = Image.new("RGB", (video.width, video.height), BACKGROUND)
+        middle = video.width // 2, video.height // 2
+        try:
+            with Image.open(self._path()) as original:
+                logo = original.convert("RGBA")
+            scale = min(video.width * 0.4 / logo.width, video.height * 0.45 / logo.height)
+            logo = logo.resize((max(1, round(logo.width * scale)), max(1, round(logo.height * scale))),
+                               Image.Resampling.LANCZOS)
+            picture.paste(logo, (middle[0] - logo.width // 2, middle[1] - logo.height // 2), logo)
+        except Exception as exc:                         # Pillow raises many different errors on bad files
+            log.warning("The logo cannot be shown, using the name of the channel: %s", exc)
+            font = ImageFont.truetype(str(BUNDLED_FONT), max(9, video.height // 12))
+            ImageDraw.Draw(picture).text(middle, name, font=font, fill=CREAM, anchor="mm")
+        return picture
+
+    def version(self) -> tuple:
+        """Another value when the file is another one."""
+        path = self._path()
+        try:
+            info = path.stat()
+            return str(path), info.st_size, info.st_mtime_ns
+        except OSError:
+            return str(path), 0, 0
 
     def _prepare(self, path: Path, video: VideoConfig) -> Overlay:
         options = self.config.logo

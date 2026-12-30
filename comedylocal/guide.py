@@ -64,7 +64,8 @@ def xmltv(channels: Iterable[Channel], base: str, guides: Iterable[GuideChannel]
             entry = add(root, "programme", start=stamp(item.start + delay), stop=stamp(item.end + delay),
                         channel=channel.id)
             add(entry, "title", episode.line)          # all of it: many apps list only the titles
-            add(entry, "category", "Comedy", lang="en")
+            if not item.off_air:
+                add(entry, "category", "Comedy", lang="en")
             if channel.logo.file():
                 add(entry, "icon", src=f"{base}/logo.png")
             if episode.number is not None:
