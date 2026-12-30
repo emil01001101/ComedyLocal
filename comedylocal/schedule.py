@@ -9,10 +9,13 @@ The generator works one episode at a time on a small JSON-friendly *state*:
 
 Every prime time has a rotation of its own, with only its shows, which the ordinary
 rotation then leaves out. Which one is asked depends on the time of day at which an
-episode begins. For this the state also holds:
+episode begins, and single shows may have rules: see planner.py. For this the state also holds:
 
     prime      prime time -> its own queue, current and left; positions are common
-    plan       the rotation that chose the last episode: a prime time, or "" for the ordinary one
+    plan       the prime time in which the last episode began, or ""
+    source     what chose it: "" (the ordinary rotation), a prime time, "daily" or "any"
+    days       show with a number of episodes a day -> its day, and how many it has had
+    begun      show with only hours -> the last day on which it was aired in them
     last       show of the last episode
 
 The state reached after each item is stored next to it, so the future can be
@@ -23,7 +26,6 @@ keys, not indexes: adding or deleting files never shifts them.
 from __future__ import annotations
 
 import bisect
-import copy
 import json
 import logging
 import math
@@ -36,6 +38,7 @@ from typing import Callable
 from . import naming
 from .config import Config
 from .db import Database
+from .planner import Planner
 
 log = logging.getLogger(__name__)
 
@@ -116,39 +119,55 @@ class Rotation:
         self.catalogue = {name: eps for name, eps in self.catalogue.items() if eps}
         self._keys = {name: [e.sort_key for e in eps] for name, eps in self.catalogue.items()}
 
-    def new_round(self, previous: str | None) -> list[str]:
+    def places(self) -> list[str]:
+        """The shows in their order; by name if it is random."""
         shows = sorted(self.catalogue, key=naming.natural_key)
         if self.order == "manual":
             wanted = {naming.show_key(name): i for i, name in enumerate(self.manual_order)}
             shows.sort(key=lambda name: wanted.get(naming.show_key(name), len(wanted)))
-        elif self.order == "random":
+        return shows
+
+    def new_round(self, previous: str | None) -> list[str]:
+        shows = self.places()
+        if self.order == "random":
             self.rng.shuffle(shows)
             if len(shows) > 1 and shows[0] == previous:
                 shows.append(shows.pop(0))
         return shows
 
-    def step(self, state: dict) -> tuple[Episode, dict]:
-        """Choose the next episode; returns it with the new state."""
+    def step(self, state: dict, is_open: Callable[[str], bool] | None = None,
+             first: str | None = None) -> tuple[Episode, dict]:
+        """Choose the next episode; returns it with the new state. Shows that are not ``is_open``
+        keep their place in the queue until they are. ``first`` does not wait for the end of a block."""
         state = {
             "positions": dict(state.get("positions", {})), "queue": list(state.get("queue", [])),
             "current": state.get("current"), "left": state.get("left", 0),
         }
-        if not self.catalogue:
+        ready = {show for show in self.catalogue if is_open is None or is_open(show)}
+        if not ready:
             raise LookupError("no episodes")
         show = state["current"]
-        if show in self.catalogue and state["left"] > 0:
+        if show in ready and state["left"] > 0 and first in (None, show):
             index = self._after(show, state)
             if index < len(self.catalogue[show]):
                 return self._take(show, index, state)
-        while True:  # the block is complete, or the show ran out of episodes: next show
-            if not state["queue"]:
-                state["queue"] = self.new_round(state["current"])
-            show = state["queue"].pop(0)
-            if show in self.catalogue:
-                break
-        state["current"], state["left"] = show, self.block_size
+        # The block is complete, or the show ran out of episodes, or its hours are over: next show.
+        queue = [show for show in state["queue"] if show in self.catalogue]
+        if not ready.intersection(queue):
+            queue += [show for show in self.new_round(state["current"]) if show not in queue]
+        show = first or next(show for show in queue if show in ready)
+        if show in queue:
+            queue.remove(show)
+        state["queue"], state["current"], state["left"] = queue, show, self.block_size
         index = self._after(show, state)
         return self._take(show, index if index < len(self.catalogue[show]) else 0, state)
+
+    def following(self, show: str, positions: dict) -> Episode:
+        """The next episode of ``show``, outside any round; moves its place in ``positions``."""
+        index = self._after(show, {"positions": positions})
+        episode = self.catalogue[show][index if index < len(self.catalogue[show]) else 0]
+        positions[show] = episode.sort_key
+        return episode
 
     def _after(self, show: str, state: dict) -> int:
         position = state["positions"].get(show)
@@ -215,40 +234,8 @@ class Schedule:
             for row in sorted(rows, key=lambda row: naming.natural_key(row["series"]))
         ]
 
-    def _rotations(self) -> dict[str, Rotation]:
-        """The ordinary rotation under "", and those of the prime times that have something to air."""
-        options = self.config.schedule
-        episodes, prime = self._episodes(), set()
-        catalogues: dict[str, dict[str, list[Episode]]] = {}
-        for slot in self.config.prime_time.slots():
-            wanted = {naming.show_key(name) for name in slot.shows}
-            prime |= wanted
-            if chosen := {name: eps for name, eps in episodes.items() if naming.show_key(name) in wanted}:
-                catalogues[slot.key] = chosen
-        # If prime time has all the shows, they fill the rest of the day too: never an empty channel.
-        catalogues[""] = {
-            name: eps for name, eps in episodes.items() if naming.show_key(name) not in prime
-        } or episodes
-        return {
-            key: Rotation(catalogue, options.block_size, options.order, options.manual_order)
-            for key, catalogue in catalogues.items()
-        }
-
-    def _plan_at(self, moment: float, rotations: dict[str, Rotation]) -> str:
-        """Which rotation chooses an episode that begins at ``moment``."""
-        local = time.localtime(moment + self.delay())
-        minute = local.tm_hour * 60 + local.tm_min
-        return next((slot.key for slot in self.config.prime_time.slots()
-                     if slot.key in rotations and slot.covers(minute)), "")
-
-    @staticmethod
-    def _step(rotations: dict[str, Rotation], plan: str, state: dict) -> tuple[Episode, dict]:
-        prime = state.get("prime", {})
-        own = {**prime.get(plan, {}), "positions": state.get("positions", {})} if plan else state
-        episode, own = rotations[plan].step(own)
-        if plan:
-            own = {"positions": own.pop("positions"), "prime": {**prime, plan: own}}
-        return episode, {**state, **own, "plan": plan, "last": episode.series}
+    def _planner(self) -> Planner:
+        return Planner(self.config, self._episodes(), lambda: self.delay())
 
     def _airtime(self, seconds: float) -> float:
         """Whole number of frames, so that episodes join exactly."""
@@ -268,7 +255,11 @@ class Schedule:
             sorted(library.exclude), library.include_specials,
         ]
         slots = [[slot.key, slot.begin, slot.end, sorted(slot.shows)] for slot in self.config.prime_time.slots()]
-        return json.dumps(settings + [slots] if slots else settings)
+        if slots or options.rules:
+            settings.append(slots)
+        if options.rules:
+            settings.append(options.rules)
+        return json.dumps(settings)
 
     def prepare(self, now: float) -> None:
         """At startup and after a change: honours the settings, then fills the programme."""
@@ -310,7 +301,7 @@ class Schedule:
                 if self.config.schedule.order != "random" and show in queue:
                     queue = queue[queue.index(show) + 1:]
                 return {**own, "queue": queue, "left": max(0, own.get("left", 0) + more)}
-            rotations = self._rotations()
+            rotations = self._planner().rotations
             prime = {key: again(rotations[key], own) for key, own in state.get("prime", {}).items()
                      if key in rotations}
             state = {**again(rotations[""], state), "prime": prime}
@@ -347,16 +338,17 @@ class Schedule:
             self.db.set_state(self.channel, "rotation", reset(state))
         self.refresh(now)
 
-    def _follow_prime_time(self, after: float, rotations: dict[str, Rotation]) -> None:
+    def _follow_the_clock(self, after: float, planner: Planner) -> None:
         """Times move (a skipped episode, another ident, the clock): plan again from the first
-        episode after ``after`` that no longer begins in the prime time it was chosen for."""
-        if not self.config.prime_time.slots():
+        episode after ``after`` that no longer begins in the hours it was chosen for."""
+        if not self.config.prime_time.slots() and not self.config.schedule.rules:
             return
         for row in self.db.query(
-            "SELECT id, start, state_after FROM schedule WHERE channel=? AND start>? ORDER BY start, id",
+            "SELECT start, state_after FROM schedule WHERE channel=? AND start>? ORDER BY start, id",
             self.channel, after,
         ):
-            if json.loads(row["state_after"]).get("plan", "") != self._plan_at(row["start"], rotations):
+            state = json.loads(row["state_after"])
+            if not planner.fits(row["start"], state, state.get("last", "")):
                 self._forget_from(row["start"])
                 return
 
@@ -366,15 +358,15 @@ class Schedule:
         return current.start if current else now - 0.002
 
     def extend(self, now: float, after: float | None = None) -> int:
-        """Generate the programme up to the configured horizon. ``after``: see _follow_prime_time."""
-        rotations = self._rotations()
-        if not rotations[""].catalogue:
+        """Generate the programme up to the configured horizon. ``after``: see _follow_the_clock."""
+        planner = self._planner()
+        if not planner.everything.catalogue:
             return 0
         with self.db.transaction():
-            self._follow_prime_time(self._begun(now) if after is None else after, rotations)
-            return self._fill(now, rotations)
+            self._follow_the_clock(self._begun(now) if after is None else after, planner)
+            return self._fill(now, planner)
 
-    def _fill(self, now: float, rotations: dict[str, Rotation]) -> int:
+    def _fill(self, now: float, planner: Planner) -> int:
         horizon = now + self.config.schedule.hours_ahead * 3600
         last = self.db.one(
             "SELECT MAX(start+duration) AS finish FROM schedule WHERE channel=?", self.channel
@@ -386,7 +378,7 @@ class Schedule:
         added = 0
         while start < horizon:
             previous = state.get("last", state.get("current"))
-            episode, state = self._step(rotations, self._plan_at(start, rotations), state)
+            episode, state = planner.choose(start, state)
             lead = self._lead(previous, episode.series)
             duration = lead + self._airtime(episode.duration)
             self.db.execute(

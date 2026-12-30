@@ -198,7 +198,8 @@ class Channel(Live):
             return
         frozen = self.db.get_state(self.id, "paused_at")
         if frozen is not None:
-            self.schedule.shift(frozen, self.clock() - frozen)
+            self.head = self.clock()                         # go on from here, however long the disk takes
+            self.schedule.shift(frozen, self.head - frozen)
             self.db.set_state(self.id, "paused_at", None)
             if not self.library.scanning:                    # otherwise it is done after the scan
                 self.schedule.extend(self.clock())           # perhaps it is prime time now, or no longer
@@ -237,7 +238,8 @@ class Channel(Live):
 
     async def _produce(self) -> None:
         failures, failed_item = 0, None
-        self.head = self.clock()
+        if self.head is None:
+            self.head = self.clock()
         self._interrupted()
         while True:
             try:

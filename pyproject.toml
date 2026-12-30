@@ -13,6 +13,9 @@ dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "pillow>=10.1"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
+# The app, and the service for Windows; the installation program for Windows contains them already.
+app = ["PySide6-Essentials>=6.8", "tomlkit>=0.13"]
+windows = ["pywin32>=308", "PySide6-Essentials>=6.8", "tomlkit>=0.13"]
 
 [project.scripts]
 comedylocal = "comedylocal.__main__:main"
@@ -24,7 +27,7 @@ version = { attr = "comedylocal.__version__" }
 include = ["comedylocal*"]
 
 [tool.setuptools.package-data]
-comedylocal = ["static/*", "fonts/*", "config.example.toml"]
+comedylocal = ["static/*", "fonts/*", "config.example.toml", "desktop/images/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

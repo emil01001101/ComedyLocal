@@ -495,3 +495,177 @@ def test_a_schedule_longer_than_a_day_is_shortened(tmp_path):
     assert schedule.at(T0 + 26 * HOUR) is None
     schedule.refresh(T0 + 6 * HOUR)
     assert codes(schedule.between(T0, T0 + 30 * HOUR)) == before        # nobody lost a place
+
+
+# --- rules of single shows ---
+
+def rule(show, per_day=0, hours=""):
+    return {"show": show, "per_day": per_day, "hours": hours}
+
+
+def begins(planned, show, begin=0, end=24):
+    """Hours of the day at which the episodes of a show begin, rounded to the minute."""
+    if isinstance(planned, Schedule):
+        planned = planned.between(MIDNIGHT + begin * HOUR, MIDNIGHT + end * HOUR)
+    items = [i for i in planned if i.episode.series == show and i.start < MIDNIGHT + end * HOUR - 0.01]
+    return [round((i.start - MIDNIGHT) / 60) / 60 for i in items if i.start >= MIDNIGHT + begin * HOUR - 0.01]
+
+
+def through(schedule, begin, end):
+    """What is on air while time passes: the guide does not reach further than a day."""
+    schedule.prepare(MIDNIGHT + begin * HOUR)
+    aired = {}
+    for hour in range(begin, end):
+        schedule.extend(MIDNIGHT + hour * HOUR)
+        items = schedule.between(MIDNIGHT + hour * HOUR, MIDNIGHT + (hour + 1) * HOUR)
+        aired |= {i.id: i for i in items if i.start < MIDNIGHT + end * HOUR}
+    return list(aired.values())
+
+
+def test_one_episode_a_day_in_its_hours(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 400, "B": 400, "R": 9}, rules=[rule("r", 1, "20:00-22:00")])
+    aired = through(schedule, 6, 72)
+    assert begins(aired, "R", 6, 72) == [20, 44, 68]
+    assert codes(i for i in aired if i.episode.series == "R") == "R1 R2 R3"
+    # The others go on as if nothing had been between.
+    others = [i for i in aired if i.episode.series != "R"]
+    assert codes(others).startswith("A1 A2 A3 A4 B1 B2 B3 B4 A5 A6 A7 A8 B5")
+    assert [i.episode.series for i in others] == [("A", "B")[n // 4 % 2] for n in range(len(others))]
+
+
+def test_ten_episodes_a_day_are_spread_over_the_hours(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, "R": 90}, rules=[rule("R", 10, "08:00-23:00")])
+    aired = through(schedule, 0, 48)
+    for day in (0, 24):
+        hours = begins(aired, "R", day, day + 24)
+        assert len(hours) == 10 and hours[0] == day + 8 and hours[-1] < day + 23
+        assert all(1 <= b - a <= 2 for a, b in zip(hours, hours[1:]))
+
+
+def test_shows_without_hours_are_not_all_due_at_once(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, "R": 9, "S": 9, "T": 9}, rules=[rule(show, 1) for show in "RST"])
+    aired = through(schedule, 0, 48)
+    for day in (0, 24):
+        hours = [begins(aired, show, day, day + 24) for show in "RST"]
+        assert [len(h) for h in hours] == [1, 1, 1]
+        assert hours[1][0] - hours[0][0] > 6 and hours[2][0] - hours[1][0] > 6
+
+
+def test_hours_across_midnight_are_one_day_of_the_show(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, "R": 30}, rules=[rule("R", 3, "22:00-03:00")])
+    aired = through(schedule, 12, 60)
+    for night in (22, 46):
+        hours = begins(aired, "R", night, night + 12)
+        assert len(hours) == 3 and hours[0] == night and hours[-1] < night + 5
+    assert not begins(aired, "R", 27, 46)
+
+
+def test_a_show_with_only_hours_takes_turns_in_them(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, "B": 200, "R": 90}, rules=[rule("R", 0, "20:00-23:00")])
+    schedule.prepare(MIDNIGHT + 16 * HOUR)
+    assert "R" not in codes(schedule.between(MIDNIGHT + 16 * HOUR, MIDNIGHT + 20 * HOUR - 1))
+    assert by_hour(schedule, 20, 23) == "R1 R2 R3 R4 B5 B6 B7 B8 A9"
+    schedule.extend(MIDNIGHT + 23 * HOUR)
+    assert not begins(schedule, "R", 23, 44) and begins(schedule, "R", 44, 47)
+
+
+def test_all_shows_with_the_same_hours_get_their_turn(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, **dict.fromkeys("RST", 90)},
+                       rules=[rule(s, 0, "20:00-22:00") for s in "RST"])
+    aired = through(schedule, 12, 72)
+    assert [codes(i for i in aired if day + 20 <= (i.start - MIDNIGHT) / HOUR < day + 22) for day in (0, 24, 48)] == [
+        "R1 R2 R3 R4 S1 S2", "T1 T2 T3 T4 R5 R6", "S3 S4 S5 S6 R7 R8"]
+
+
+def test_short_hours_within_the_longer_ones_of_another_show(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, "R": 90, "S": 90},
+                       rules=[rule("R", 0, "20:00-23:00"), rule("S", 0, "20:30-21:00")])
+    schedule.prepare(MIDNIGHT + 19 * HOUR)
+    assert by_hour(schedule, 20, 21) == "R1 R2 S1"
+
+
+def test_hours_interrupt_the_block_of_another_show(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, "R": 90}, rules=[rule("R", 0, "20:00-20:30")])
+    schedule.prepare(MIDNIGHT + 19 * HOUR)
+    assert by_hour(schedule, 19, 22) == "A1 A2 A3 R1 R2 A4 A5 A6 A7"
+
+
+def test_a_number_of_episodes_in_prime_time(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90, "Q": 90}, {"hours_1": "19:00-22:00", "shows_1": ["P", "Q"]},
+                             rules=[rule("P", 1, "08:00-09:00")])            # prime time's hours count
+    schedule.prepare(MIDNIGHT + 17 * HOUR)
+    assert by_hour(schedule, 19, 22) == "P1 Q1 Q2 Q3 Q4 Q5 Q6 Q7 Q8"
+    assert begins(schedule, "P", 17, 41) == [19]
+
+
+def test_prime_time_whose_shows_have_had_their_episodes_is_filled(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90}, EVENING, rules=[rule("P", 2)])
+    schedule.prepare(MIDNIGHT + 18 * HOUR)
+    evening = by_hour(schedule, 18, 23).split()
+    assert evening[:4] == ["A1", "A2", "A3", "P1"] and evening.count("P2") == 1
+    assert [code for code in evening if code[0] == "A"] == [f"A{n}" for n in range(1, 14)]
+
+
+def test_rules_give_way_to_prime_time(tmp_path):
+    schedule, _ = with_prime(tmp_path, {"A": 90, "P": 90, "R": 9}, EVENING, rules=[rule("R", 1, "19:00-23:00")])
+    schedule.prepare(MIDNIGHT + 17 * HOUR)
+    assert begins(schedule, "R", 17, 41) == [22]
+
+
+def test_rules_never_empty_the_channel(tmp_path):
+    for rules in ([rule("A", 1), rule("B", 1)], [rule("A", 0, "8-9"), rule("B", 0, "9-10")],
+                  [rule("A", 2, "8-9"), rule("B", 0, "9-10")]):
+        schedule, _ = make(tmp_path, {"A": 90, "B": 90}, rules=rules)
+        through(schedule, 0, 24)
+        items = schedule.between(MIDNIGHT, MIDNIGHT + 48 * HOUR)
+        assert items[-1].end >= MIDNIGHT + 47 * HOUR
+        for previous, following in zip(items, items[1:]):
+            assert following.start == pytest.approx(previous.end, abs=1e-3)
+        assert {i.episode.series for i in items} == {"A", "B"}
+
+
+def test_beyond_their_rules_the_frequent_shows_fill_the_day(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 90, "B": 90}, rules=[rule("A", 10), rule("B", 1)])
+    through(schedule, 0, 24)
+    assert len(begins(schedule, "B")) == 1
+
+
+def test_rules_follow_when_times_move(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 90, "R": 9}, rules=[rule("R", 1, "20:00-22:00")])
+    now = MIDNIGHT + 19 * HOUR
+    schedule.prepare(now)
+    assert by_hour(schedule, 19, 21) == "A1 A2 A3 R1 A4 A5"
+    schedule.cut(schedule.at(now), now + 600, now + 600)
+    assert codes(schedule.between(now, now + 2 * HOUR)) == "A1 A2 A3 A4 R1 A5 A6"
+    late = next(i for i in schedule.between(now, now + 3 * HOUR) if i.episode.series == "R")
+    schedule.cut(late, late.start + 60, late.start + 60)                 # skipped: it has had its episode
+    assert len(begins(schedule, "R", 19, 30)) == 1
+
+
+def test_a_rule_that_is_new_during_the_day_does_not_catch_up(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 200, "R": 90})
+    now = MIDNIGHT + 18 * HOUR
+    schedule.prepare(now)
+    schedule.config = make_config(tmp_path, schedule={"rules": [rule("R", 10, "08:00-23:00")]})
+    schedule.prepare(now + 60)
+    assert codes(schedule.between(now, now + 1)) == "A1"                 # what is on air stays
+    assert 3 <= len(begins(schedule, "R", 18, 24)) <= 5
+    schedule.config = make_config(tmp_path)
+    schedule.prepare(now + 120)
+    assert [i.episode.series for i in schedule.between(now, now + 3 * HOUR)] == list("AAAARRRRA")
+
+
+def test_a_guide_from_before_the_rules_stays_as_it_is(tmp_path):
+    schedule, db = make(tmp_path, {"A": 90, "B": 90})
+    schedule.prepare(T0)
+    before = db.query("SELECT id, start, episode_id FROM schedule ORDER BY id")
+    again = Schedule(make_config(tmp_path, schedule={"rules": []}), db, "c")
+    again.prepare(T0 + 60)
+    after = db.query("SELECT id, start, episode_id FROM schedule ORDER BY id")
+    assert [tuple(row) for row in after][:len(before)] == [tuple(row) for row in before]
+
+
+def test_excluded_and_missing_shows_with_rules_do_not_matter(tmp_path):
+    schedule, _ = make(tmp_path, {"A": 90}, rules=[rule("Gone", 3), rule("Away", 0, "8-9")])
+    schedule.prepare(T0)
+    assert set(i.episode.series for i in schedule.between(T0, T0 + 5 * HOUR)) == {"A"}

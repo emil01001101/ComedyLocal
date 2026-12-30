@@ -193,7 +193,7 @@ async function keepRestFresh() {
 let resetting = null; // the show that the dialog asks about
 let edited = false; // by the user and not saved yet: then the server's values must not replace them
 const sameName = (name) => name.normalize("NFC").trim().toLowerCase(); // as the server compares them
-let absent = { exclude: [], manual_order: [] }; // chosen earlier, for shows that are not in the library now
+let absent = { exclude: [], manual_order: [], rules: [] }; // chosen earlier, for shows that are not in the library now
 const PRIME_TIMES = [1, 2, 3];
 
 function showSettings({ shows, settings }) {
@@ -201,6 +201,8 @@ function showSettings({ shows, settings }) {
   const known = new Set(shows.map((show) => sameName(show.name)));
   const missing = (names) => names.filter((name) => !known.has(sameName(name)));
   absent = { exclude: missing(library.exclude), manual_order: missing(schedule.manual_order) };
+  absent.rules = schedule.rules.filter((rule) => !known.has(sameName(rule.show)));
+  const rules = new Map(schedule.rules.map((rule) => [sameName(rule.show), rule]));
   for (const n of PRIME_TIMES) absent[`shows_${n}`] = missing(prime[`shows_${n}`]);
   const place = new Map(schedule.manual_order.map((name, index) => [sameName(name), index]));
   const rank = (show) => place.get(sameName(show.name)) ?? Infinity;
@@ -210,7 +212,7 @@ function showSettings({ shows, settings }) {
   if ($("settings").dataset.shown === signature) return;
   $("settings").dataset.shown = signature;
 
-  $("shows").replaceChildren(...sorted.map(([show]) => showRow(show, primeHours(show, prime))));
+  $("shows").replaceChildren(...sorted.map(([show]) => showRow(show, primeHours(show, prime), rules.get(sameName(show.name)))));
   $("prime").replaceChildren(...PRIME_TIMES.map((n) => primeTime(n, prime, shows)));
   document.querySelector(`input[name=order][value=${schedule.order}]`).checked = true;
   $("block").value = schedule.block_size;
@@ -291,7 +293,68 @@ function chosenPrimeTimes() {
   return values;
 }
 
-function showRow(show, hours) {
+/** "2 a day, 20:00–22:00" */
+function ruleText(perDay, from, until) {
+  return [perDay ? `${perDay} a day` : "", from && until ? `${from}–${until}` : ""].filter(Boolean).join(", ") || "as usual";
+}
+
+/** The rules of one show, folded away. */
+function timing(show, prime, rule = { per_day: 0, hours: "" }) {
+  const details = document.createElement("details");
+  details.className = "timing";
+  const summary = document.createElement("summary");
+  const [from = "", until = ""] = rule.hours.split("-");
+  const [count, begin, end] = [
+    ["Episodes a day", {
+      type: "number", name: "per-day", min: 1, max: 100, step: 1, inputMode: "numeric", placeholder: "as usual",
+      value: rule.per_day || "",
+    }],
+    ["From", { type: "time", name: "from", value: from }],
+    ["Until", { type: "time", name: "until", value: until }],
+  ].map(([word, properties]) => {
+    const label = document.createElement("label");
+    const input = Object.assign(document.createElement("input"), properties);
+    label.append(`${word} `, input);
+    return Object.assign(input, { field: label });
+  });
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.textContent = "As usual";
+  clear.setAttribute("aria-label", `No rules for ${show.title}`);
+  const fields = document.createElement("div");
+  fields.className = "field";
+  fields.setAttribute("role", "group");
+  fields.setAttribute("aria-label", `Timing of ${show.title}`);
+  fields.append(count.field, begin.field, end.field, clear);
+  const note = document.createElement("p");
+  note.className = "quiet";
+  note.textContent = prime
+    ? `This show is in prime time, so it is aired only ${prime}; hours set here do not count.`
+    : "No hours means any time of the day. Choose at least one hour: a show waits until the episode before it ends.";
+  const follow = () => {
+    summary.textContent = `Timing: ${ruleText(Number(count.value), begin.value, end.value)}`;
+    begin.required = Boolean(end.value);
+    end.required = Boolean(begin.value);
+    end.setCustomValidity(begin.value && begin.value === end.value ? "Choose another time than the first one" : "");
+  };
+  details.addEventListener("input", follow);
+  clear.addEventListener("click", () => {
+    for (const input of [count, begin, end]) input.value = "";
+    count.dispatchEvent(new Event("input", { bubbles: true }));
+    count.focus();
+  });
+  // A wrong value in a closed row could not be pointed at.
+  details.addEventListener("invalid", () => { details.open = true; }, true);
+  follow();
+  details.append(summary, fields, note);
+  details.rule = () => ({
+    show: show.name, per_day: Number(count.value),
+    hours: begin.value && end.value ? `${begin.value}-${end.value}` : "",
+  });
+  return details;
+}
+
+function showRow(show, hours, rule) {
   const row = document.createElement("li");
   const label = document.createElement("label");
   label.className = "choice";
@@ -330,7 +393,7 @@ function showRow(show, hours) {
     $("reset-show").textContent = show.title;
     $("reset").showModal();
   });
-  row.append(label, ...buttons, reset);
+  row.append(label, ...buttons, reset, timing(show, hours, rule));
   return row;
 }
 
@@ -348,11 +411,13 @@ $("settings").addEventListener("submit", async (event) => {
   event.preventDefault();
   const prime = chosenPrimeTimes();
   if (!prime) return;
-  const boxes = [...$("shows").querySelectorAll("input")];
+  const boxes = [...$("shows").querySelectorAll("input[type=checkbox]")];
+  const rules = [...$("shows").querySelectorAll(".timing")].map((details) => details.rule())
+    .filter((rule) => rule.per_day || rule.hours);
   const order = document.querySelector("input[name=order]:checked").value;
   const changes = {
     library: { exclude: [...boxes.filter((box) => !box.checked).map((box) => box.value), ...absent.exclude] },
-    schedule: { block_size: Number($("block").value), order },
+    schedule: { block_size: Number($("block").value), order, rules: [...rules, ...absent.rules] },
     prime_time: prime,
     logo: { enabled: $("logo-on").checked, corner: $("corner").value },
     banner: { enabled: $("banner-on").checked, text: $("banner-text").value.trim() },

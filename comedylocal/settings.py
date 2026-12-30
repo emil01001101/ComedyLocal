@@ -11,14 +11,14 @@ import copy
 import logging
 from typing import Any
 
-from .config import PRIME_TIMES, Config, ConfigError, check_type, validate
+from .config import PRIME_TIMES, Config, ConfigError, check_option, validate
 from .db import Database
 
 log = logging.getLogger(__name__)
 
 CHANGEABLE = {
     "library": ("exclude",),
-    "schedule": ("block_size", "order", "manual_order"),
+    "schedule": ("block_size", "order", "manual_order", "rules"),
     "prime_time": tuple(f"{name}_{key}" for key in PRIME_TIMES for name in ("hours", "shows")),
     "logo": ("enabled", "corner"),
     "banner": ("enabled", "text"),
@@ -102,9 +102,10 @@ class Settings:
                     errors.append(f"{where}: cannot be changed here")
                     continue
                 target = getattr(trial, section)
-                value = check_type(where, getattr(target, key), value, errors)
                 if isinstance(value, list) and len(value) > _MAX_NAMES:
                     errors.append(f"{where}: the list is too long")
+                    continue
+                value = check_option(where, target, key, value, errors)
                 setattr(target, key, value)
                 accepted.append((section, key))
         if not errors:

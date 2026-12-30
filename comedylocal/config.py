@@ -10,10 +10,11 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from . import languages
+from . import languages, naming
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 ENCODERS = ("auto", "nvenc", "qsv", "vaapi", "amf", "v4l2m2m", "cpu")
+KEEP_AWAKE = ("always", "viewers", "never")
 X264_PRESETS = (
     "auto", "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
 )
@@ -22,6 +23,7 @@ X264_PRESETS = (
 PRIME_TIMES = ("1", "2", "3")
 MAX_HOURS_AHEAD = 24
 MINUTES_A_DAY = 24 * 60
+MAX_PER_DAY = 100
 
 
 class ConfigError(Exception):
@@ -41,6 +43,10 @@ def parse_hours(text: str) -> tuple[int, int] | None:
     return None if begin == end else (begin, end)
 
 
+def write_hours(hours: tuple[int, int]) -> str:
+    return "-".join(f"{minute // 60:02}:{minute % 60:02}" for minute in hours)
+
+
 @dataclass
 class LibraryConfig:
     media_dirs: list[str] = field(default_factory=list)
@@ -55,6 +61,7 @@ class ServerConfig:
     host: str = "0.0.0.0"
     port: int = 8383
     data_dir: str = "data"
+    keep_awake: str = "always"
 
 
 @dataclass
@@ -72,6 +79,7 @@ class ScheduleConfig:
     order: str = "alphabetical"
     manual_order: list[str] = field(default_factory=list)
     hours_ahead: float = 24
+    rules: list[dict] = field(default_factory=list)      # each {"show": …, "per_day": …, "hours": …}
 
 
 @dataclass
@@ -223,6 +231,12 @@ def _is_text(value: str) -> bool:
         return False
 
 
+def check_option(where: str, section: Any, key: str, value: Any, errors: list[str]) -> Any:
+    if isinstance(section, ScheduleConfig) and key == "rules":
+        return check_rules(where, value, errors)
+    return check_type(where, getattr(section, key), value, errors)
+
+
 def check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
     if isinstance(default, bool):
         if isinstance(value, bool):
@@ -247,6 +261,39 @@ def check_type(where: str, default: Any, value: Any, errors: list[str]) -> Any:
             return [v.strip() for v in value]
         errors.append(f'{where}: expected a list of texts, e.g. ["one", "two"]')
     return default
+
+
+def check_rules(where: str, value: Any, errors: list[str]) -> list[dict]:
+    """The rules of single shows, complete and in one form; those that say nothing are left out."""
+    if not isinstance(value, list) or not all(isinstance(rule, dict) for rule in value):
+        errors.append(f'{where}: expected a list like [{{ show = "Sample Show", per_day = 1 }}]')
+        return []
+    rules: list[dict] = []
+    seen: set[str] = set()
+    for number, given in enumerate(value, 1):
+        rule: dict[str, Any] = {"show": "", "per_day": 0, "hours": ""}
+        name = given.get("show")
+        named = isinstance(name, str) and name and _is_text(name)
+        this = f'{where}, "{name}"' if named else f"{where}, number {number}"
+        if unknown := set(given) - set(rule):
+            errors.append(f"{this}: unknown option {min(map(repr, unknown))} (known: show, per_day, hours)")
+        rule = {key: check_type(f"{this}: {key}", default, given.get(key, default), errors)
+                for key, default in rule.items()}
+        if not rule["show"]:
+            errors.append(f"{this}: show must be the name of a folder")
+        if rule["per_day"] != int(rule["per_day"]) or not 0 <= rule["per_day"] <= MAX_PER_DAY:
+            errors.append(f"{this}: per_day must be a whole number up to {MAX_PER_DAY}; 0 is as usual")
+        if hours := parse_hours(rule["hours"]):
+            rule["hours"] = write_hours(hours)
+        elif rule["hours"]:
+            errors.append(f'{this}: write the hours as "19:00-22:00", got "{rule["hours"]}"')
+        key = naming.show_key(rule["show"])
+        if key in seen:
+            errors.append(f"{this}: has two rules")
+        seen.add(key)
+        if rule["per_day"] or rule["hours"]:
+            rules.append(rule)
+    return rules
 
 
 def _media_dirs(library: dict[str, Any]) -> dict[str, Any]:
@@ -283,7 +330,7 @@ def from_dict(data: dict[str, Any], base_dir: Path) -> Config:
             if key not in known:
                 errors.append(f"{where}: unknown option (known: {', '.join(sorted(known))})")
                 continue
-            setattr(section, key, check_type(where, getattr(section, key), value, errors))
+            setattr(section, key, check_option(where, section, key, value, errors))
     if not errors:
         validate(config, errors)
     if errors:
@@ -332,6 +379,7 @@ def validate(config: Config, errors: list[str]) -> None:
         between("[library] watch_seconds", config.library.watch_seconds, 1, 86400)
     between("[server] port", config.server.port, 1, 65535)
     integer("[server] port", config.server.port)
+    one_of("[server] keep_awake", config.server.keep_awake, KEEP_AWAKE)
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", config.channel.id):
         errors.append("[channel] id: use only letters, digits, '-' and '_'")
@@ -352,7 +400,7 @@ def validate(config: Config, errors: list[str]) -> None:
         text = getattr(prime, f"hours_{key}")
         hours = parse_hours(text)
         if hours:
-            setattr(prime, f"hours_{key}", "-".join(f"{m // 60:02}:{m % 60:02}" for m in hours))
+            setattr(prime, f"hours_{key}", write_hours(hours))
             if not getattr(prime, f"shows_{key}"):
                 errors.append(f"[prime_time] shows_{key}: choose at least one show")
         elif text:
@@ -362,6 +410,13 @@ def validate(config: Config, errors: list[str]) -> None:
         for other in slots[:index]:
             if slot.covers(other.begin) or other.covers(slot.begin):
                 errors.append(f"[prime_time] hours_{slot.key}: overlaps with prime time {other.key}")
+    in_prime_time = {naming.show_key(name) for slot in slots for name in slot.shows}
+    for rule in config.schedule.rules:
+        hours = parse_hours(rule["hours"])
+        if hours and naming.show_key(rule["show"]) not in in_prime_time:
+            own = Slot("", *hours, [])
+            if all(any(slot.covers(minute) for slot in slots) for minute in range(MINUTES_A_DAY) if own.covers(minute)):
+                errors.append(f'[schedule] rules, "{rule["show"]}": all its hours are prime time, which has other shows')
 
     one_of("[logo] corner", config.logo.corner, CORNERS)
     between("[logo] size_percent", config.logo.size_percent, 1, 50)

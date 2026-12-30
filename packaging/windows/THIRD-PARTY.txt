@@ -1,0 +1,10 @@
+ComedyLocal itself is under the MIT licence (ComedyLocal-MIT.txt). This installation also contains:
+
+FFmpeg         GPL version 3 (FFmpeg-GPL-3.0.txt). Separate programs in the folder "ffmpeg", started by
+               ComedyLocal and not changed by it. Source code: see FFmpeg-build.txt and https://ffmpeg.org
+Python         PSF licence, https://docs.python.org/3/license.html
+Qt, PySide6    LGPL version 3, https://www.qt.io/licensing. Not changed. The libraries are ordinary files in
+               python\Lib\site-packages\PySide6 and can be replaced. Source code: https://download.qt.io
+pywin32        PSF licence, https://github.com/mhammond/pywin32
+FastAPI, Starlette, Uvicorn, Pydantic, Pillow, tomlkit and smaller packages
+               MIT, BSD and similar licences, in the *.dist-info folders in python\Lib\site-packages

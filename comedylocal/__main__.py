@@ -23,6 +23,7 @@ from .web import create_app
 
 log = logging.getLogger("comedylocal")
 EXAMPLE = Path(__file__).parent / "config.example.toml"
+LOG_FORMAT = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 
 
 class PortError(Exception):
@@ -94,12 +95,22 @@ def log_to_file(config: Config) -> logging.Handler | None:
     except OSError as exc:
         log.warning("No log file: %s", exc)
         return None
-    handler.setFormatter(logging.getLogger().handlers[0].formatter)
+    handler.setFormatter(LOG_FORMAT)
     logging.getLogger().addHandler(handler)
     return handler
 
 
-async def serve(config: Config) -> int:
+def set_up_logging(verbose: bool = False) -> None:
+    console = logging.StreamHandler()
+    console.setFormatter(LOG_FORMAT)
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, handlers=[console])
+    for noisy in ("asyncio", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    logging.getLogger("uvicorn").setLevel(logging.INFO if verbose else logging.WARNING)
+
+
+async def serve(config: Config, running: Callable[[Server], None] | None = None) -> int:
+    """Run until stopped. ``running`` is told once the channel can be watched."""
     station = await Station.create(config)
 
     def ready() -> None:
@@ -108,6 +119,8 @@ async def serve(config: Config) -> int:
         address = config.server.host if config.server.host not in ("0.0.0.0", "::") else local_address()
         log.info("Web page:       http://%s:%d/", address, config.server.port)
         log.info("Add in player:  http://%s:%d/playlist.m3u", address, config.server.port)
+        if running:
+            running(server)
 
     app = create_app(station)
     server = Server(uvicorn.Config(
@@ -136,13 +149,7 @@ def main(arguments: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):      # old Windows consoles: never fail on a letter
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
-    logging.basicConfig(
-        level=logging.DEBUG if options.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    for noisy in ("asyncio", "PIL"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-    logging.getLogger("uvicorn").setLevel(logging.INFO if options.verbose else logging.WARNING)
+    set_up_logging(options.verbose)
 
     log_file = None
     try:

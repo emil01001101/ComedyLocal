@@ -91,6 +91,30 @@ def windows_task(config_file: Path, user: str) -> str:
 """
 
 
+class NotAllowed(ConfigError):
+    """The password was not given."""
+
+
+# Everything that needs the administrator in one go, so that the desktop asks only once.
+AT_ONCE = ('install -m 644 "$1" "$2" && systemctl daemon-reload && '
+           'systemctl enable "$3" && systemctl restart "$3"')
+
+
+def _run_in_window(file: Path) -> None:
+    command = ["sh", "-c", AT_ONCE, "comedylocal", str(file), str(UNIT), UNIT.name]
+    if os.geteuid():
+        command.insert(0, "pkexec")
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    except OSError as exc:
+        raise ConfigError(f"The service could not be set up: {exc}\n"
+                          "  In a terminal it is:  ./start.sh install-service") from None
+    if command[0] == "pkexec" and done.returncode in (126, 127):
+        raise NotAllowed("The service was not set up: the system did not get your password.")
+    if done.returncode:
+        raise ConfigError(f"The service could not be set up: {done.stderr.strip()}")
+
+
 def _run(commands: list[list[str]], hint: str) -> None:
     for command in commands:
         try:
@@ -99,8 +123,9 @@ def _run(commands: list[list[str]], hint: str) -> None:
             raise ConfigError(f"Automatic start could not be set up: {exc}\n  Hint: {hint}") from None
 
 
-def install(config: Config, config_file: Path) -> None:
-    """Register the server and start it. Asks for the administrator's password on Linux."""
+def install(config: Config, config_file: Path, in_window: bool = False) -> None:
+    """Register the server and start it. Asks for the administrator's password on Linux, in the
+    terminal or in a window."""
     config_file = config_file.resolve()
     with tempfile.TemporaryDirectory(prefix="comedylocal-") as folder:
         if IS_WINDOWS:
@@ -128,6 +153,8 @@ def install(config: Config, config_file: Path) -> None:
             groups = [name for name in ("video", "render") if name in known]
             file = Path(folder) / UNIT.name
             file.write_text(systemd_unit(config_file, config.data_dir.resolve(), user, groups), encoding="utf-8")
+            if in_window:
+                return _run_in_window(file)
             sudo = [] if root else ["sudo"]
             _run([
                 [*sudo, "install", "-m", "644", str(file), str(UNIT)],

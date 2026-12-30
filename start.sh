@@ -17,6 +17,8 @@ usage() {
 ./start.sh start | stop | restart     control the service
 ./start.sh status                     is it running?
 ./start.sh logs                       its messages (Ctrl+C to leave)
+./start.sh app                        settings in a window, and an icon in the panel (needs a desktop)
+./start.sh uninstall-app              remove both from the desktop
 ./start.sh setup                      only install what is missing (FFmpeg, Python packages)
 EOF
 }
@@ -117,6 +119,39 @@ logs() {
     as_root journalctl -u "$SERVICE" -n 100 $follow
 }
 
+app_works() {
+    .venv/bin/python -m comedylocal.desktop.linux check >/dev/null 2>&1
+}
+
+app() {
+    [ -n "$DISPLAY$WAYLAND_DISPLAY" ] ||
+        fail "The app needs a desktop. Without one, change config.toml, and then:  ./start.sh restart"
+    [ "$(id -u)" -ne 0 ] || [ "$(stat -c %u .)" -eq 0 ] || fail "Run it without sudo:  ./start.sh app"
+    packages                                       # also FFmpeg, for the service
+    prepare
+    if ! .venv/bin/python -c 'import PySide6.QtWidgets, tomlkit' 2>/dev/null; then
+        echo "Preparing the app..."
+        .venv/bin/python -m pip install --quiet -r requirements-app.txt ||
+            fail "The app does not exist for this system. The channel and its web page work without it."
+    fi
+    if ! app_works && command -v apt-get >/dev/null; then
+        echo "Installing the libraries for the window"
+        as_root apt-get update
+        as_root apt-get install -y libxcb-cursor0 libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1
+    fi
+    app_works || .venv/bin/python -m comedylocal.desktop.linux check || fail "The app cannot open a window here."
+    .venv/bin/python -m comedylocal.desktop.linux install
+    echo "ComedyLocal is now in your menu, and its icon in the panel after signing in."
+    nohup .venv/bin/python -m comedylocal.desktop.app "$@" >/dev/null 2>&1 &
+}
+
+uninstall_app() {
+    [ -x .venv/bin/python ] || fail "There is no app here."
+    .venv/bin/python -m comedylocal.desktop.app --quit 2>/dev/null || true
+    .venv/bin/python -m comedylocal.desktop.linux uninstall
+    echo "The app is removed from your desktop. The channel is not affected."
+}
+
 run() {
     prepare
     if command -v systemctl >/dev/null && [ $# -eq 0 ]; then
@@ -137,6 +172,8 @@ case "$command" in
     start | stop | restart) need_service; as_root systemctl "$command" "$SERVICE"; echo "Done: $command" ;;
     status) need_service; exec systemctl --no-pager status "$SERVICE" ;;
     logs) logs ;;
+    app) shift; app "$@" ;;
+    uninstall-app) uninstall_app ;;
     setup) packages; prepare; echo "Everything is installed." ;;
     help) usage ;;
     *) usage >&2; fail "Unknown command: $command" ;;

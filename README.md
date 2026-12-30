@@ -20,7 +20,8 @@ It runs entirely on your computer. After installation it needs no internet and n
   the channel is on air.
 - It looks after itself: new files are noticed within minutes, and a computer that is too slow gets
   a smaller picture instead of a stuttering one.
-- One Python program, for Linux, Raspberry Pi 4 and 5, and Windows. On Linux it can be a systemd service.
+- One Python program, for Linux, Raspberry Pi 4 and 5, and Windows. It runs as a service:
+  with systemd on Linux, and on Windows 11 with an app and an icon beside the clock to look after it.
 
 > [!WARNING]
 > **For the local network only.** There is no password. Do not open or forward port 8383 in your
@@ -28,7 +29,7 @@ It runs entirely on your computer. After installation it needs no internet and n
 
 ## Contents
 
-[Requirements](#requirements) · [Folder layout](#folder-layout) · [Raspberry Pi](#raspberry-pi-4-and-5) · [Linux](#install-on-linux) · [Service](#run-it-as-a-service) · [Windows](#install-on-windows) ·
+[Requirements](#requirements) · [Folder layout](#folder-layout) · [Raspberry Pi](#raspberry-pi-4-and-5) · [Linux](#install-on-linux) · [Service](#run-it-as-a-service) · [App](#the-app-a-window-and-an-icon-in-the-panel) · [Windows](#install-on-windows) ·
 [Players](#add-the-channel-to-a-player) · [Languages](#change-the-audio-or-subtitle-language) ·
 [Logo](#replace-the-logo) · [Clip between episodes](#the-clip-between-episodes) · [Settings](#settings) · [Firewall](#firewall) ·
 [Problems](#common-problems) · [How it works](#how-it-works) · [Choices](#choices-made) ·
@@ -182,7 +183,65 @@ stop the service first. Only wrong settings or a missing FFmpeg keep the service
 **Hardware encoding:** the user that runs ComedyLocal must be allowed to use the graphics card,
 usually by being in the `video` and `render` groups.
 
+### The app: a window and an icon in the panel
+
+On a Linux with a desktop, the same app as on Windows looks after the service. Run this once, without `sudo`:
+
+```bash
+./start.sh app
+```
+
+It downloads what windows need (about 100 MB, only the first time), adds *ComedyLocal* to your menu, and opens it.
+Choose your folders and press *Save and start*: the app sets up the service itself, and the system asks for your
+password. After signing in, the icon is in the panel, with start, stop, restart and every page of the settings.
+GNOME shows such icons only with the *AppIndicator* extension, which Ubuntu has; without a place for the icon, open
+the window from the menu.
+
+The app changes `config.toml` in the folder of the project and keeps your comments. To remove it from the desktop,
+without touching the channel: `./start.sh uninstall-app`.
+
+**What is the same, and what is not:**
+
+| | Linux with a desktop | Linux without one (a server) | Windows |
+| --- | --- | --- | --- |
+| The channel, the guide, prime time, timing of shows, web page | yes | yes | yes |
+| A service that starts with the computer | systemd | systemd | Windows service |
+| Window and icon for the settings | `./start.sh app` | no: web page and `config.toml` | installed |
+| Firewall | [one command](#firewall) | [one command](#firewall) | done by the installation |
+| Network folders | connected by the system | connected by the system | also in the app, with a password |
+| Keeps the computer awake | no: switch off automatic suspend in the power settings | not needed | yes |
+
 ## Install on Windows
+
+Windows 11 or 10, 64-bit. Run **`ComedyLocal-Setup-1.1.0.exe`**. Python and FFmpeg are inside, and
+nothing else is downloaded. Then choose the folders with your shows in the window that opens, and press
+*Save and start*.
+
+The program is not signed, which costs money every year, so Windows warns: *Windows protected your PC* →
+*More info* → *Run anyway*. If *Smart App Control* is on, Windows 11 does not allow that; use
+[the way without installation](#without-installation) then.
+
+| Part | What it does |
+| --- | --- |
+| The service *ComedyLocal* | Runs the channel, from the moment the computer starts, without anybody signed in. If it fails, Windows starts it again. It has an account of its own with few rights: it reads your shows and writes only to its `data` folder. |
+| The app *ComedyLocal* | Shows what is on air, who is watching and the log, and changes the settings. Mistakes are shown beside the setting and are never saved. |
+| The icon beside the clock | The state of the channel at a glance, with start, stop, restart and every page of the settings in its menu. Windows may hide it behind the arrow **^**: drag it out. Closing the app or the icon does not stop the channel. |
+
+- **Settings** are in `C:\ProgramData\ComedyLocal\config.toml`; the app changes only what you changed and keeps
+  the comments. Windows asks for permission when you save. The file before is kept as `config.toml.bak`.
+- **Network folders** work, for example on a NAS: add `\\server\share\Series` and enter the name and the password
+  that you use there. Windows encrypts the password, only for this computer. Letters such as `Z:` are translated.
+- **Firewall:** the installation allows the port from your own network only. If Windows calls your home network
+  *Public*, the app tells you what to do.
+- **Sleep:** the computer stays awake while the channel runs. The *Server* page can limit that to when
+  somebody is watching.
+- **Update:** run the newer installation program. Settings and progress stay.
+- **Remove:** *Settings* → *Apps* → *Installed apps* → *ComedyLocal*. It asks whether to delete your settings too.
+
+The installation program is not offered for download here. It is made on Linux by
+[packaging/windows/build.py](packaging/windows/build.py), from official downloads with fixed checksums.
+
+### Without installation
 
 In PowerShell:
 
@@ -202,6 +261,8 @@ cd C:\ComedyLocal
 Afterwards a double click on `start.bat` is enough. In `config.toml`, write Windows paths in
 **single** quotes: `media_dirs = ['D:\Series', 'E:\Comedy']`. If FFmpeg is not in PATH, set the full paths of
 `ffmpeg.exe` and `ffprobe.exe` under `[ffmpeg]`.
+
+Do not use this together with the installed service: both would want the same port.
 
 **Start with the computer:** open PowerShell with *Run as administrator* and run this once:
 
@@ -230,7 +291,7 @@ Once started, the server needs nobody, on any system:
 | The graphics encoder stops working | Another encoder is chosen, at worst the processor. |
 | The clock was wrong and is corrected (a Raspberry Pi has no battery for it) | The programme moves to the right time. |
 | A power cut damages the database | It is set aside as `comedylocal.db.damaged` and a new one is made. The schedule begins again. |
-| The server itself ends | As a [service](#run-it-as-a-service), or on Windows with `--autostart`, the system starts it again. |
+| The server itself ends | As a service, on [Linux](#run-it-as-a-service) or [Windows](#install-on-windows), the system starts it again. |
 
 What happened lately is on the web page, under *Station*, together with the episodes that cannot be
 played. The details are in `data/comedylocal.log`, which never grows beyond 3 MB.
@@ -379,6 +440,19 @@ question to confirm it. The episode on air ends first. The other shows keep thei
 - The hours are those of the server's clock; the page shows it. After changing the computer's time zone, restart ComedyLocal.
 - If none of an interval's shows is available, the usual programme is aired. At least one show must stay out of prime time.
 
+**Timing of a single show**: under each show, *Timing* has two choices. Either may be left empty, and shows
+without them are aired as usual.
+
+- **Episodes a day**, from 1 to 100: a show that few people like can have one, a popular one ten. They are spread
+  evenly over the day, or over the show's hours, and fit in between the episodes of the other shows.
+- **From … until**: the show begins only in these hours, which may cross midnight. Without a number of episodes, it
+  takes over when its hours begin.
+- The number is what the schedule aims for. There can be fewer if the hours are too short for them, and more only if
+  nothing else is left to air: the channel is never empty.
+- Prime time comes first. A show that is in prime time is aired only then, whatever its own hours are; its number of
+  episodes a day still counts.
+- On the day of the change nothing is made up for: only the rest of the day follows the new rule.
+
 New shows join the guide at its end, up to a day later. *Rebuild the guide* plans everything after
 the current block again, so that they come sooner.
 
@@ -402,6 +476,7 @@ The ones you are most likely to want:
 | `[channel] mode` | `"live"` | `"pause"` freezes the channel while nobody is watching |
 | `[channel] idle_timeout` | `180` | Seconds without any viewer before FFmpeg stops |
 | `[schedule] block_size` | `4` | Consecutive episodes per show |
+| `[schedule] rules` | `[]` | Episodes a day and hours of single shows, as on the web page |
 | `[schedule] order` | `"alphabetical"` | Also `"manual"` or `"random"` |
 | `[video] width`, `height` | `1920`, `1080` | Size of the picture; Full HD is the maximum |
 | `[video] adapt` | `true` | Lower the quality if the computer cannot keep up |
@@ -426,7 +501,7 @@ Linux with ufw (adjust the network to yours):
 sudo ufw allow from 192.168.0.0/16 to any port 8383 proto tcp
 ```
 
-Windows, in PowerShell as administrator:
+Windows: the installation program does it. Without it, in PowerShell as administrator:
 
 ```powershell
 New-NetFirewallRule -DisplayName "ComedyLocal" -Direction Inbound -Protocol TCP -LocalPort 8383 -Action Allow -Profile Private -RemoteAddress LocalSubnet
@@ -440,7 +515,7 @@ The Windows network must be marked as *Private*. Do not create any rule in the r
 | --- | --- |
 | *FFmpeg was not found* | Install it, open a new window, or set the paths under `[ffmpeg]`. |
 | The player cannot connect | Try `http://SERVER-ADDRESS:8383/` in a browser on that device. If it does not open, it is the firewall, or the device is on a guest Wi-Fi. Do not use `localhost` on another device. |
-| Port already in use | ComedyLocal may already run as a service: `./start.sh status`. Otherwise change `port` under `[server]`, and the link in the player. |
+| Port already in use | ComedyLocal may already run as a service: `./start.sh status`, or the app. Otherwise change `port` under `[server]`, and the link in the player. |
 | The channel stutters | See *Station* on the web page. If the picture was lowered, the computer is too slow: try hardware encoding (`Video encoder:` in the log). If not, it is probably the network: on Wi-Fi, lower `bitrate_kbps`. |
 | Hardware encoding is not chosen | The log says why each encoder was rejected. On Linux check the driver and the `render` group (`video` on a Raspberry Pi). |
 | A show is missing | Look at *Station* on the web page for episodes that cannot be played, and at *Channel settings* for shows that are switched off. New files enter the guide at its end; press *Rebuild the guide* to see them sooner. |
@@ -451,7 +526,8 @@ The Windows network must be marked as *Private*. Do not create any rule in the r
 | The TV shows no programme | Refresh the playlist in the app and use the channel *ComedyLocal Guide*. |
 | *Next episode* seems late | Players hold a few seconds of video, and about 8 more were already sent. |
 | The buttons on the web page are refused | Open the page by the server's IP address or its name in your network. Names from the internet are refused, because a hostile web site could use one. |
-| Something else | Start with `--verbose`, which also logs FFmpeg's messages. |
+| Windows: *The service may not be allowed to read …* | Give the account `NT SERVICE\ComedyLocal` permission to read that folder, or move the shows out of your personal folders. |
+| Something else | Start with `--verbose`, which also logs FFmpeg's messages. The *Log* page of the app can copy a report. |
 
 ## How it works
 
@@ -524,7 +600,9 @@ The tests make their own clips with FFmpeg:
 Tested on Ubuntu with Python 3.14 and FFmpeg 8.0, with x264 and with VAAPI on an AMD card, and the
 web page in Chromium. VLC 3.0.23 on Linux plays both channels and reads the guide in the stream.
 The service was checked with systemd's own checker and `start.sh` with stand-ins for the system commands.
-**Not tested yet:** Windows, NVENC, Quick Sync, AMF, real Raspberry Pi 4 and 5, Kodi, TiviMate and real
+The Windows version was installed, updated, run as a service and removed in Wine 10, a program that imitates Windows.
+The app was tried on a virtual Linux screen, with stand-ins for systemd and the password window.
+**Not tested yet:** a real Windows, the app on a real Linux desktop, NVENC, Quick Sync, AMF, real Raspberry Pi 4 and 5, Kodi, TiviMate and real
 televisions. Reports are welcome.
 
 ## Alternatives

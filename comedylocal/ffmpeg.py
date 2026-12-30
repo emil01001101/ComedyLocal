@@ -69,12 +69,12 @@ def popen_options() -> dict:
     return {}
 
 
-def guard(pid: int) -> None:
-    """On Windows, tie a process to our job object. A no-op elsewhere."""
-    if not IS_WINDOWS:
+def guard() -> None:
+    """On Windows, put ourselves and every later child in a job that ends with us. A no-op elsewhere."""
+    global _job
+    if not IS_WINDOWS or _job is not None:
         return
-    global _job  # pragma: no cover - Windows only
-    from ctypes import wintypes
+    from ctypes import wintypes  # pragma: no cover - Windows only
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
@@ -82,54 +82,46 @@ def guard(pid: int) -> None:
     kernel32.SetInformationJobObject.argtypes = [
         wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
     ]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    if _job is None:
-        class BasicLimits(ctypes.Structure):
-            _fields_ = [
-                ("PerProcessUserTimeLimit", ctypes.c_int64),
-                ("PerJobUserTimeLimit", ctypes.c_int64),
-                ("LimitFlags", wintypes.DWORD),
-                ("MinimumWorkingSetSize", ctypes.c_size_t),
-                ("MaximumWorkingSetSize", ctypes.c_size_t),
-                ("ActiveProcessLimit", wintypes.DWORD),
-                ("Affinity", ctypes.c_size_t),
-                ("PriorityClass", wintypes.DWORD),
-                ("SchedulingClass", wintypes.DWORD),
-            ]
 
-        class ExtendedLimits(ctypes.Structure):
-            _fields_ = [
-                ("BasicLimitInformation", BasicLimits),
-                ("IoInfo", ctypes.c_uint64 * 6),
-                ("ProcessMemoryLimit", ctypes.c_size_t),
-                ("JobMemoryLimit", ctypes.c_size_t),
-                ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                ("PeakJobMemoryUsed", ctypes.c_size_t),
-            ]
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
 
-        job = kernel32.CreateJobObjectW(None, None)
-        limits = ExtendedLimits()
-        limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not job or not kernel32.SetInformationJobObject(
-            job, 9, ctypes.byref(limits), ctypes.sizeof(limits)
-        ):
-            log.warning("Could not create a Windows job object (error %s)", ctypes.get_last_error())
-            return
-        _job = job
-    handle = kernel32.OpenProcess(0x0101, False, pid)  # SET_QUOTA | TERMINATE
-    if handle:
-        if not kernel32.AssignProcessToJobObject(_job, handle):
-            log.warning("Could not guard process %s (error %s)", pid, ctypes.get_last_error())
-        kernel32.CloseHandle(handle)
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimits),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _job = kernel32.CreateJobObjectW(None, None) or 0
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not (
+        _job
+        and kernel32.SetInformationJobObject(_job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        and kernel32.AssignProcessToJobObject(_job, kernel32.GetCurrentProcess())
+    ):
+        log.warning("FFmpeg may outlive a crash of the server (Windows error %s)", ctypes.get_last_error())
 
 
 async def spawn(args: list[str], **options) -> asyncio.subprocess.Process:
-    process = await asyncio.create_subprocess_exec(*args, **popen_options(), **options)
-    guard(process.pid)
-    return process
+    guard()
+    return await asyncio.create_subprocess_exec(*args, **popen_options(), **options)
 
 
 async def terminate(
@@ -258,7 +250,8 @@ class Encoder:
 def candidates(kind: str, video: VideoConfig) -> list[Encoder]:
     if kind == "cpu":
         return [Encoder("cpu", "libx264", options=[
-            "-preset", hardware.x264_preset() if video.x264_preset == "auto" else video.x264_preset, "-bf", "2", "-sc_threshold", "0",
+            "-preset", hardware.x264_preset() if video.x264_preset == "auto" else video.x264_preset,
+            "-bf", "2", "-sc_threshold", "0",
             "-keyint_min", str(video.fps * 2), "-pix_fmt", "yuv420p",
         ])]
     if kind == "nvenc":

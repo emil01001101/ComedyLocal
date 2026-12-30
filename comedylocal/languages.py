@@ -57,3 +57,8 @@ def two_letter(code: str) -> str:
     if code in _LANGUAGES:
         return _LANGUAGES[code][0].split()[0]
     return code
+
+
+def known() -> dict[str, str]:
+    """Every language with its name."""
+    return {code: name for code, (_, name) in _LANGUAGES.items()}

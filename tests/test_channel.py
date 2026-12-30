@@ -172,6 +172,8 @@ def test_pause_mode_resumes_where_it_stopped(tools, tmp_path, clips):
         await asyncio.sleep(2)
         assert channel.present() - channel.schedule.at(channel.present()).start == position
         assert channel.delay() > 2
+        shift = channel.schedule.shift
+        channel.schedule.shift = lambda *when: (shift(*when), time.sleep(0.5))      # a slow disk
         player = Player(channel)
         await until(lambda: player.received)
         moved = channel.schedule.get(item.id)

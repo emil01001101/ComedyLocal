@@ -43,6 +43,16 @@ def test_page_settings_survive_a_restart_until_the_file_changes(tmp_path):
     assert back.schedule.block_size == 4 and back.library.exclude == ["A"]
 
 
+def test_rules_of_shows_survive_a_restart(tmp_path):
+    db = Database(":memory:")
+    settings = Settings(make_config(tmp_path), db, "c")
+    settings.change({"schedule": {"rules": [{"show": "A", "per_day": 1, "hours": "20-22"}]}})
+    again = Settings(make_config(tmp_path), db, "c")
+    assert again.current()["schedule"]["rules"] == [{"show": "A", "per_day": 1, "hours": "20:00-22:00"}]
+    again.change({"schedule": {"rules": []}})
+    assert Settings(make_config(tmp_path), db, "c").current()["schedule"]["rules"] == []
+
+
 def test_prime_time_survives_a_restart_as_a_whole(tmp_path):
     db = Database(":memory:")
     in_file = {"hours_1": "8-10", "shows_1": ["A"]}
@@ -384,6 +394,14 @@ def test_settings_guide_and_health_over_http(tools, tmp_path, shows):  # noqa: F
             assert refused.status_code == 422 and "out of prime time" in refused.json()["detail"]
             only["prime_time"] |= {"hours_2": "22:00-19:00", "shows_2": ["Țara & Râsul"]}
             assert (await http.post("/api/settings", json=only, headers=own)).status_code == 200
+            timing = {"schedule": {"rules": [{"show": "Țara & Râsul", "per_day": 1, "hours": "20-22"}]}}
+            response = await http.post("/api/settings", json=timing, headers=own)
+            assert response.status_code == 200
+            assert response.json()["settings"]["schedule"]["rules"] == [
+                {"show": "Țara & Râsul", "per_day": 1, "hours": "20:00-22:00"}]
+            timing["schedule"]["rules"][0]["hours"] = "8 to 9"
+            response = await http.post("/api/settings", json=timing, headers=own)
+            assert response.status_code == 422 and "write the hours as" in response.json()["detail"]
             assert re.fullmatch(r"\d\d:\d\d", (await http.get("/api/settings")).json()["clock"])
             foreign = {"Origin": "http://evil.example"}
             assert (await http.post("/api/settings", json={}, headers=foreign)).status_code == 403

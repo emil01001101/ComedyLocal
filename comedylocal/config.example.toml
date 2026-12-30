@@ -28,6 +28,9 @@ host = "0.0.0.0"
 port = 8383
 # Where the database and the subtitle cache are stored.
 data_dir = "data"
+# Windows only: when the computer must not go to sleep by itself, since the channel would stop too.
+# "always", "viewers" (only while somebody watches) or "never". The screen may still turn off.
+keep_awake = "always"
 
 [channel]
 # The id is used in URLs: /live/<id>.ts
@@ -49,6 +52,15 @@ order = "alphabetical"
 manual_order = []
 # How many hours of programme are generated in advance, also for the guide: at most 24.
 hours_ahead = 24
+# Rules for single shows; all the others stay as above. per_day is the number of episodes a day,
+# spread over the hours; hours are those in which the show may begin. Either may be left out.
+# In prime time the hours of prime time count instead. Example:
+# rules = [
+#     { show = "Sample Show", per_day = 1 },
+#     { show = "Another Show", per_day = 10, hours = "08:00-23:00" },
+#     { show = "Late Show", hours = "22:00-02:00" },
+# ]
+rules = []
 
 [prime_time]
 # Up to three prime times: hours of the day, by this computer's clock, and the folder names of the

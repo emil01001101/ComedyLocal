@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 
-from . import hardware
+from . import hardware, power
 from .config import Config
 from .db import Database
 from .ffmpeg import Encoder, Tools, choose_encoder, discover, check_hevc_decoder
@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 UPKEEP_SECONDS = 600
 MEDIA_CHECK_SECONDS = 15
+POWER_SECONDS = 20
 
 
 class Station:
@@ -68,6 +69,8 @@ class Station:
             channel.prepare()
         self.rescan()
         self._tasks = [asyncio.create_task(self._scan_regularly()), asyncio.create_task(self._upkeep())]
+        if power.AVAILABLE:
+            self._tasks.append(asyncio.create_task(self._keep_awake()))
 
     def rescan(self) -> asyncio.Task:
         """Start a scan, unless one is already running."""
@@ -166,6 +169,16 @@ class Station:
                         channel.refresh()
                 except Exception:                    # e.g. a full disk; it may have room next time
                     log.exception("The schedule could not be updated")
+
+    async def _keep_awake(self) -> None:
+        when = self.config.server.keep_awake
+        try:
+            while True:
+                watched = any(stream.viewer_count for stream in self.streams.values())
+                power.stay_awake(when == "always" or (when == "viewers" and watched))
+                await asyncio.sleep(POWER_SECONDS)
+        finally:
+            power.stay_awake(False)
 
     async def close(self) -> None:
         if self._closed:

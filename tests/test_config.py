@@ -130,3 +130,36 @@ def test_prime_times_are_checked(tmp_path):
 
 def test_never_more_than_a_day_ahead(tmp_path):
     assert make_config(tmp_path, schedule={"hours_ahead": 48}).schedule.hours_ahead == 24    # older settings
+
+
+def test_rules_of_single_shows(tmp_path):
+    rules = make_config(tmp_path, schedule={"rules": [
+        {"show": "One", "per_day": 1, "hours": "20-22"}, {"show": "Two", "per_day": 10},
+        {"show": "Three", "hours": "22:00-2:00"}, {"show": "Four"}]}).schedule.rules
+    assert rules == [{"show": "One", "per_day": 1, "hours": "20:00-22:00"}, {"show": "Two", "per_day": 10, "hours": ""},
+                     {"show": "Three", "per_day": 0, "hours": "22:00-02:00"}]       # "Four" says nothing
+
+
+@pytest.mark.parametrize("rules, expected", [
+    ("One", "expected a list like"),
+    ([["One", 1]], "expected a list like"),
+    ([{"per_day": 1}], "number 1: show must be the name"),
+    ([{"show": "One", "per_day": -1}], '"One": per_day must be a whole number up to 100'),
+    ([{"show": "One", "per_day": 1.5}], "whole number"),
+    ([{"show": "One", "per_day": 101}], "whole number"),
+    ([{"show": "One", "per_day": True}], "per_day"),
+    ([{"show": "One", "hours": "20:00-20:00"}], "write the hours as"),
+    ([{"show": "One", "times": 3}], "unknown option 'times'"),
+    ([{"show": "One", "per_day": 1}, {"show": "ONE", "hours": "8-9"}], "has two rules"),
+])
+def test_wrong_rules_are_explained(tmp_path, rules, expected):
+    with pytest.raises(config.ConfigError, match=expected.replace("(", r"\(")):
+        make_config(tmp_path, schedule={"rules": rules})
+
+
+def test_hours_that_are_all_prime_time(tmp_path):
+    prime = {"hours_1": "19-22", "shows_1": ["P"]}
+    make_config(tmp_path, prime_time=prime, schedule={"rules": [
+        {"show": "P", "hours": "20-21"}, {"show": "A", "hours": "20-23"}]})
+    with pytest.raises(config.ConfigError, match="all its hours are prime time"):
+        make_config(tmp_path, prime_time=prime, schedule={"rules": [{"show": "A", "hours": "20-21"}]})

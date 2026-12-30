@@ -67,6 +67,9 @@
       <form id="settings" aria-labelledby="settings-title" hidden>
         <fieldset>
           <legend>Shows on the channel</legend>
+          <p id="rules-help" class="quiet">Open "Timing" for a show that needs rules of its own: how many episodes a day,
+            and the hours in which they may begin. The episodes are spread over those hours. A show without rules takes
+            turns with the others, as usual.</p>
           <ul id="shows"></ul>
         </fieldset>
         <p id="reset-answer" role="status"></p>
@@ -84,7 +87,7 @@
           <legend>Prime time</legend>
           <p id="prime-help" class="quiet">Shows chosen here are aired only between these hours, and nothing else is aired then.
             All the other shows fill the rest of the day as usual. An episode that has begun is never cut, so prime time
-            can begin and end a few minutes late. The hours are those of the server's clock, which says <span id="clock"></span>.</p>
+            can begin and end a few minutes late. A number of episodes a day counts here too. The hours are those of the server's clock, which says <span id="clock"></span>.</p>
           <div id="prime"></div>
         </fieldset>
         <fieldset>

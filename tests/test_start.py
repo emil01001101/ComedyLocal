@@ -124,3 +124,32 @@ def test_clear_messages(computer):
     (computer.bin / "systemctl").unlink()
     code, text, _ = computer.start("install-service")
     assert code == 1 and "systemd" in text
+
+
+def test_the_app_needs_a_desktop(computer):
+    code, text, calls = computer.start("app")
+    assert code == 1 and "config.toml" in text and not calls
+
+
+def test_the_app_is_added_to_the_menu_and_opened(computer):
+    (computer.bin / "nohup").symlink_to(shutil.which("nohup"))
+    code, text, calls = computer.start("app", DISPLAY=":0")
+    assert code == 0 and "in your menu" in text
+    assert "python3 -m comedylocal.desktop.linux install" in calls
+    assert "sudo apt-get install -y ffmpeg python3-venv" in calls
+    for name in ("ffmpeg", "ffprobe"):
+        computer.command(name)
+    code, _, calls = computer.start("app", DISPLAY=":0")           # nothing is missing any more
+    assert code == 0 and not any(call.startswith(("sudo", "python3 -m pip")) for call in calls)
+
+
+def test_the_app_says_what_is_missing(computer):
+    computer.command("python3", PYTHON.replace("*) exit 0", '*PySide6*|*"-r requirements-app"*) exit 1 ;;\n    *) exit 0'))
+    code, text, calls = computer.start("app", DISPLAY=":0")
+    assert code == 1 and "does not exist for this system" in text
+    assert not any("desktop.linux install" in call for call in calls)
+
+
+def test_uninstall_app(computer):
+    computer.start("setup")
+    assert computer.start("uninstall-app")[0] == 0
