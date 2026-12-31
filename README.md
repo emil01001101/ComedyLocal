@@ -315,6 +315,9 @@ The link is `http://SERVER-ADDRESS:8383/playlist.m3u`, for example
 | `/live/comedylocal-guide.ts`, `.m3u8` | *ComedyLocal Guide*, the channel that shows the programme |
 | `/api/status`, `/api/guide`, `/api/health`, `/api/settings` | The same as the web page shows, as JSON |
 
+**Android phone or tablet**: the project has a small player of its own, with the programme under the
+picture and full screen; see [android/README.md](android/README.md).
+
 **VLC**: *Media → Open Network Stream…*, paste the link, *Play*. The programme of
 the next 24 hours comes with the channel: *Tools → Program Guide*.
 
@@ -617,7 +620,8 @@ web page in Chromium. VLC 3.0.23 on Linux plays both channels and reads the guid
 The service was checked with systemd's own checker and `start.sh` with stand-ins for the system commands.
 The Windows version was installed, updated, run as a service and removed in Wine 10, a program that imitates Windows.
 The app was tried on a virtual Linux screen, with stand-ins for systemd and the password window.
-**Not tested yet:** a real Windows, the app on a real Linux desktop, NVENC, Quick Sync, AMF, real Raspberry Pi 4 and 5, Kodi, TiviMate and real
+The Android player was tried on an emulated phone with Android 16.
+**Not tested yet:** a real Windows, a real Android phone, the app on a real Linux desktop, NVENC, Quick Sync, AMF, real Raspberry Pi 4 and 5, Kodi, TiviMate and real
 televisions. Reports are welcome.
 
 ## Alternatives
